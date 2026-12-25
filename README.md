@@ -1,50 +1,47 @@
-# Yami - Discord Server Management
+# Yami Expanded — Bot + Dashboard
 
-Yami gồm Discord bot (`discord.py`) và dashboard web (`Flask`) dùng chung PostgreSQL.
+Bản mở rộng dựa trên ZIP bạn gửi. Giữ kiến trúc bot Discord + Flask dashboard + PostgreSQL dùng chung. Prefix cố định `.`.
+
+## Tính năng đã triển khai
+- OAuth2 Discord, chọn server mà tài khoản có quyền Manage Server.
+- Dashboard bật/tắt: Welcome, Logging, Anti-Spam, Anti-Link, Anti-Caps, Auto Role, Leveling, Ticket.
+- Dashboard cấu hình ID kênh chào mừng, kênh log, role tự động, ngưỡng spam, thời gian timeout và tỷ lệ chữ hoa.
+- Bot: `.help`, `.ping`, `.clear`, `.kick`, `.ban`, `.timeout`, `.warn`, `.warnings`, `.rank`, `.ticket`, `.close`.
+- Logging: thành viên vào/rời, tin nhắn sửa/xóa và hành động kiểm duyệt.
+- PostgreSQL schema tự tạo và có migration `ADD COLUMN IF NOT EXISTS` cho database starter cũ.
 
 ## Cấu trúc
-- `Yami-prefix-dot/bot/main.py`: Discord bot, prefix mặc định `.`
-- `web/app.py`: Dashboard, Discord OAuth2, chọn server và cấu hình tính năng
-- `requirements-bot.txt`, `requirements-web.txt`: dependencies riêng
-- `.env.example`: biến môi trường mẫu
+- `bot/main.py`
+- `web/app.py`
+- `requirements-bot.txt`
+- `requirements-web.txt`
+- `.env.example`
 
-## Cấu hình môi trường
-Sao chép `.env.example` thành `.env` và điền:
-- `DISCORD_TOKEN`
-- `DATABASE_URL` (cùng một URL cho bot và web)
-- `WEB_SECRET_KEY`
-- `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`
-- `DISCORD_REDIRECT_URI` phải trùng Redirect URI trong Discord Developer Portal.
+## SillyDev (Bot)
+- Upload thư mục `bot/` để có `/home/container/bot/main.py`.
+- Upload `requirements-bot.txt` vào thư mục gốc.
+- Startup: `PY_FILE=bot/main.py`
+- Variables: `DISCORD_TOKEN` và `DATABASE_URL`.
+- `DATABASE_URL` phải là cùng database PostgreSQL mà dashboard dùng.
+- Cài dependencies từ `requirements-bot.txt`, sau đó Restart.
 
-Không commit `.env` hoặc chia sẻ token/secret.
+## Render (Dashboard)
+- Root Directory: để trống nếu repo root chính là thư mục chứa các file này; nếu upload vào thư mục con thì đặt đúng thư mục đó.
+- Build Command: `pip install -r requirements-web.txt`
+- Start Command: `gunicorn web.app:app`
+- Environment: `DATABASE_URL`, `WEB_SECRET_KEY`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `COOKIE_SECURE=true`.
+- Dùng cùng `DATABASE_URL` với bot.
+- `DISCORD_REDIRECT_URI` phải trùng tuyệt đối Redirect URL trong Discord Developer Portal.
 
 ## Discord Developer Portal
-Trong OAuth2, thêm Redirect URI chính xác, ví dụ `https://YOUR-DASHBOARD-DOMAIN/callback`.
-Bot cần bật **Server Members Intent** và **Message Content Intent** trong Bot > Privileged Gateway Intents. Mời bot với quyền cần thiết và OAuth2 scope `bot` + `applications.commands`.
+- Bot intents: Server Members Intent, Message Content Intent.
+- OAuth2 Redirects: thêm `https://TEN-DOMAIN-RENDER.onrender.com/callback`.
+- Bot permissions tối thiểu theo tính năng: View Channels, Send Messages, Read Message History, Manage Messages, Moderate Members, Manage Roles, Manage Channels, Kick Members, Ban Members.
+- Đặt role Yami cao hơn role mà bot cần cấp hoặc kiểm duyệt.
 
-## Chạy bot
-```bash
-pip install -r requirements-bot.txt
-python Yami-prefix-dot/bot/main.py
-```
-
-## Chạy dashboard local
-```bash
-pip install -r requirements-web.txt
-python -m web.app
-```
-Dashboard mặc định tại `http://127.0.0.1:5000`.
-
-Production web start:
-```bash
-gunicorn web.app:app
-```
-
-## Tính năng nền tảng hiện có
-- Discord OAuth2 login (`identify`, `guilds`)
-- Chỉ hiển thị server người dùng sở hữu hoặc có quyền Manage Server
-- Bật/tắt welcome, logging, anti-spam, leveling, ticket, giveaway
-- Lưu cấu hình vào PostgreSQL để bot đọc trực tiếp
-- Bot xử lý anti-spam cơ bản và welcome/log khi thành viên tham gia
-
-Các mục leveling, ticket, giveaway hiện mới có cờ cấu hình nền tảng; chức năng hoàn chỉnh sẽ được triển khai ở các giai đoạn tiếp theo.
+## Lưu ý
+- Các tính năng ticket/leveling cần bot đang online và kết nối database.
+- Anti-Link hiện gỡ URL và lời mời Discord; không có danh sách ngoại lệ domain trong bản này.
+- Anti-Raid chưa tự động xử lý thành viên mới; không tự kick/ban hàng loạt. Có thể bổ sung cơ chế cảnh báo và xác minh riêng ở bản sau.
+- Không đưa token/secret vào GitHub hoặc gửi trong chat.
+- Backup database trước khi cập nhật bot và dashboard.

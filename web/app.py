@@ -1,4 +1,5 @@
 import os
+import logging
 import secrets
 from datetime import timedelta
 from functools import wraps
@@ -11,6 +12,8 @@ from flask import Flask, abort, redirect, render_template_string, request, sessi
 from psycopg.rows import dict_row
 
 load_dotenv()
+logging.basicConfig(level=os.getenv('LOG_LEVEL', 'INFO').upper())
+logger = logging.getLogger('yami.web')
 app = Flask(__name__)
 app.secret_key = os.getenv("WEB_SECRET_KEY", "")
 if not app.secret_key:
@@ -20,6 +23,7 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "true").lower() == "true",
     PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+    SESSION_COOKIE_NAME="yami_session",
     SESSION_REFRESH_EACH_REQUEST=True,
 )
 DATABASE_URL = os.getenv("DATABASE_URL", "")
@@ -97,6 +101,12 @@ def init_db():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS spam_timeout INTEGER NOT NULL DEFAULT 60",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS caps_percent INTEGER NOT NULL DEFAULT 75",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+            "CREATE TABLE IF NOT EXISTS oauth_sessions (session_id TEXT PRIMARY KEY, user_id BIGINT, access_token TEXT NOT NULL, refresh_token TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+            "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS user_id BIGINT",
+            "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS access_token TEXT",
+            "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS refresh_token TEXT",
+            "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+            "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
         ]
         for sql in migrations:
             conn.execute(sql)
@@ -167,8 +177,9 @@ def discord_get(path):
         if sid:
             with db() as conn:
                 conn.execute("DELETE FROM oauth_sessions WHERE session_id=%s", (sid,))
+        logger.warning("Discord OAuth session rejected (HTTP 401); clearing local session.")
         session.clear()
-        abort(401)
+        abort(401, description="Phiên Discord đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.")
     response.raise_for_status()
     return response.json()
 
@@ -241,6 +252,13 @@ def health():
     except Exception:
         return {"status": "degraded", "app": "Yami Dashboard", "database": "unavailable"}, 503
 
+@app.errorhandler(401)
+def unauthorized(error):
+    # Không để người dùng nhìn thấy trang Unauthorized mặc định của Flask.
+    session.clear()
+    return redirect(url_for("login", reason="session_expired"))
+
+
 @app.get("/login")
 def login():
     if not all([DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI]):
@@ -277,7 +295,11 @@ def callback():
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         timeout=12
     )
-    response.raise_for_status()
+    if not response.ok:
+        logger.error("Discord token exchange failed: HTTP %s; response=%s",
+                     response.status_code, response.text[:500])
+        return ("Discord không cấp được phiên đăng nhập. Hãy kiểm tra Client ID, "
+                "Client Secret và Redirect URI trên Render/Developer Portal."), 502
     token = response.json()
     session.clear()
     session.permanent = True
@@ -288,7 +310,15 @@ def callback():
             (session_id, token["access_token"], token.get("refresh_token")),
         )
     session["oauth_session_id"] = session_id
-    me = discord_get("/users/@me")
+    try:
+        me = discord_get("/users/@me")
+    except Exception:
+        logger.exception("Could not fetch Discord profile after OAuth callback.")
+        with db() as conn:
+            conn.execute("DELETE FROM oauth_sessions WHERE session_id=%s", (session_id,))
+        session.clear()
+        return ("Discord đã xác thực bước đầu nhưng không cấp được thông tin tài khoản. "
+                "Vui lòng kiểm tra OAuth2 scopes và thử đăng nhập lại."), 502
     with db() as conn:
         conn.execute("UPDATE oauth_sessions SET user_id=%s WHERE session_id=%s", (int(me["id"]), session_id))
     session["user"] = me

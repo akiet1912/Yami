@@ -7,17 +7,22 @@ import psycopg
 import requests
 from dotenv import load_dotenv
 from flask import Flask, abort, redirect, render_template_string, request, session, url_for
+from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from psycopg.rows import dict_row
 
 load_dotenv()
 app = Flask(__name__)
+# Render/other reverse proxies terminate HTTPS before forwarding to Gunicorn.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 app.secret_key = os.getenv("WEB_SECRET_KEY", "")
 if not app.secret_key:
     raise RuntimeError("Thiếu WEB_SECRET_KEY.")
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "true").lower() == "true"
+    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "true").lower() == "true",
+    PERMANENT_SESSION_LIFETIME=3600
 )
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "")
@@ -101,20 +106,33 @@ def login_required(fn):
 def discord_get(path):
     token = session.get("access_token")
     if not token:
-        abort(401)
-    response = requests.get(
-        DISCORD_API + path,
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=12
-    )
+        session.clear()
+        abort(401, "Phiên đăng nhập Discord đã hết hạn. Vui lòng đăng nhập lại.")
+    try:
+        response = requests.get(
+            DISCORD_API + path,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=15
+        )
+    except requests.RequestException as exc:
+        app.logger.exception("Không thể kết nối Discord API (%s)", path)
+        raise RuntimeError("Không thể kết nối Discord. Vui lòng thử lại sau.") from exc
     if response.status_code == 401:
         session.clear()
-        abort(401)
-    response.raise_for_status()
-    return response.json()
+        abort(401, "Discord đã hết hạn phiên cấp quyền. Vui lòng đăng nhập lại.")
+    if not response.ok:
+        app.logger.error("Discord API lỗi %s tại %s: %s", response.status_code, path, response.text[:1000])
+        raise RuntimeError(f"Discord API trả về lỗi {response.status_code}. Vui lòng đăng nhập lại hoặc thử sau.")
+    try:
+        return response.json()
+    except ValueError as exc:
+        app.logger.error("Discord API trả về dữ liệu không hợp lệ tại %s", path)
+        raise RuntimeError("Discord trả về dữ liệu không hợp lệ.") from exc
 
 def can_manage(guild):
     return guild.get("owner") or (int(guild.get("permissions", "0")) & 0x20) == 0x20
+
+ERROR_PAGE = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Có lỗi • Yami</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0d17;color:#f5f5ff;font:15px system-ui,Arial;padding:20px}.box{max-width:620px;background:#151827;border:1px solid #2a2e46;border-radius:18px;padding:28px}.muted{color:#a4a9c1;line-height:1.7}.btn{display:inline-block;background:#9878ff;padding:11px 16px;border-radius:10px;color:white;text-decoration:none;font-weight:700;margin-top:12px}</style><div class=box><h1>Không thể hoàn tất yêu cầu</h1><p class=muted>{{ message }}</p><a class=btn href='/'>Quay về trang chủ</a> <a class=btn href='/logout'>Đăng nhập lại</a></div></html>"""
 
 STYLE = """
 :root{color-scheme:dark;--bg:#0b0d17;--panel:#151827;--line:#2a2e46;--muted:#a4a9c1;--text:#f5f5ff;--purple:#9878ff;--green:#55d6a0}
@@ -132,9 +150,15 @@ _schema_ready = False
 @app.before_request
 def ensure_schema():
     global _schema_ready
-    if DATABASE_URL and not _schema_ready:
-        init_db()
-        _schema_ready = True
+    # OAuth and server selection should still work even if PostgreSQL is temporarily down.
+    # Database is required only by dashboard data routes.
+    if DATABASE_URL and not _schema_ready and request.endpoint == "dashboard":
+        try:
+            init_db()
+            _schema_ready = True
+        except Exception:
+            app.logger.exception("Không thể khởi tạo/kết nối PostgreSQL")
+            return render_template_string(ERROR_PAGE, message="Không kết nối được PostgreSQL. Kiểm tra DATABASE_URL và trạng thái database trong Render."), 503
 
 @app.get("/")
 def home():
@@ -166,36 +190,66 @@ def login():
 
 @app.get("/callback")
 def callback():
+    # Discord returns an error query when the user cancels authorization.
+    if request.args.get("error"):
+        app.logger.warning("Discord OAuth bị từ chối: %s", request.args.get("error_description", request.args.get("error")))
+        return render_template_string(ERROR_PAGE, message="Bạn đã hủy đăng nhập Discord. Hãy quay lại trang chủ và thử lại."), 400
+
     expected = session.pop("oauth_state", None)
     if not expected or request.args.get("state") != expected:
-        abort(400, "OAuth state không hợp lệ.")
-    if request.args.get("error"):
-        return redirect(url_for("home"))
-    response = requests.post(
-        "https://discord.com/api/v10/oauth2/token",
-        data={
-            "client_id": DISCORD_CLIENT_ID,
-            "client_secret": DISCORD_CLIENT_SECRET,
-            "grant_type": "authorization_code",
-            "code": request.args.get("code"),
-            "redirect_uri": DISCORD_REDIRECT_URI
-        },
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-        timeout=12
-    )
-    response.raise_for_status()
-    token = response.json()
-    session["access_token"] = token["access_token"]
-    me = discord_get("/users/@me")
-    session["user"] = me
-    return redirect(url_for("servers"))
+        app.logger.warning("OAuth state không hợp lệ hoặc cookie phiên không được gửi về callback.")
+        return render_template_string(ERROR_PAGE, message="Phiên đăng nhập không hợp lệ hoặc cookie bị chặn. Hãy bật cookie, truy cập bằng đúng một domain HTTPS rồi đăng nhập lại."), 400
+
+    code = request.args.get("code")
+    if not code:
+        return render_template_string(ERROR_PAGE, message="Discord không trả về mã xác thực. Vui lòng đăng nhập lại."), 400
+
+    try:
+        response = requests.post(
+            "https://discord.com/api/v10/oauth2/token",
+            data={
+                "client_id": DISCORD_CLIENT_ID,
+                "client_secret": DISCORD_CLIENT_SECRET,
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": DISCORD_REDIRECT_URI
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=15
+        )
+        if not response.ok:
+            app.logger.error("OAuth token exchange lỗi %s: %s", response.status_code, response.text[:1200])
+            return render_template_string(ERROR_PAGE, message="Discord không xác thực được ứng dụng. Kiểm tra Client ID, Client Secret và Redirect URI trong cấu hình Render/Discord Developer Portal."), 502
+        token = response.json()
+        if not token.get("access_token"):
+            app.logger.error("OAuth response thiếu access_token: %s", response.text[:1000])
+            return render_template_string(ERROR_PAGE, message="Discord không cấp access token. Vui lòng kiểm tra cấu hình OAuth2."), 502
+        session["access_token"] = token["access_token"]
+        me = discord_get("/users/@me")
+        session["user"] = me
+        session.permanent = True
+        return redirect(url_for("servers"))
+    except HTTPException:
+        raise
+    except requests.RequestException:
+        app.logger.exception("Lỗi mạng trong Discord OAuth callback")
+        return render_template_string(ERROR_PAGE, message="Không thể kết nối Discord để hoàn tất đăng nhập. Vui lòng thử lại."), 502
+    except Exception:
+        app.logger.exception("Lỗi không xác định trong Discord OAuth callback")
+        return render_template_string(ERROR_PAGE, message="Đăng nhập chưa hoàn tất do lỗi máy chủ. Hãy kiểm tra log của dịch vụ web để xem chi tiết."), 500
 
 @app.get("/servers")
 @login_required
 def servers():
-    guilds = discord_get("/users/@me/guilds") or []
-    manageable = [g for g in guilds if can_manage(g)]
-    return render_template_string(SERVERS, user=session["user"], servers=manageable)
+    try:
+        guilds = discord_get("/users/@me/guilds") or []
+        manageable = [g for g in guilds if can_manage(g)]
+        return render_template_string(SERVERS, user=session.get("user", {}), servers=manageable)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        app.logger.exception("Không tải được danh sách server Discord")
+        return render_template_string(ERROR_PAGE, message=str(exc)), 502
 
 @app.route("/dashboard/<int:guild_id>", methods=["GET", "POST"])
 @login_required
@@ -244,6 +298,15 @@ def dashboard(guild_id):
         DASHBOARD, guild=guild, settings=settings, features=FEATURES,
         saved=saved, csrf=session["csrf"]
     )
+
+@app.errorhandler(500)
+def internal_error(error):
+    app.logger.exception("HTTP 500 tại dashboard", exc_info=error)
+    return render_template_string(ERROR_PAGE, message="Máy chủ gặp lỗi nội bộ. Hãy mở Logs của dịch vụ web để xem dòng traceback; trang đã ghi nhận lỗi thay vì hiển thị trang lỗi chung."), 500
+
+@app.errorhandler(503)
+def service_unavailable(error):
+    return render_template_string(ERROR_PAGE, message=getattr(error, "description", "Dịch vụ tạm thời không khả dụng.")), 503
 
 @app.get("/logout")
 def logout():

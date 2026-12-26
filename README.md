@@ -55,3 +55,11 @@ Bật mục **Giveaway** trong Dashboard để cho phép tạo giveaway trên se
 - `.gwreroll <message_id>` — quay lại người thắng từ những người tham gia còn lại.
 
 Người tham gia nhấn reaction 🎉 dưới bài giveaway. Thời gian hỗ trợ dạng `10m`, `2h`, `1d` (tối đa 30 ngày); số người thắng từ 1 đến 20. Các lệnh quản lý giveaway yêu cầu quyền **Manage Server**. Bot tự kiểm tra và kết thúc giveaway định kỳ, dữ liệu được lưu trong PostgreSQL để tiếp tục sau khi bot khởi động lại.
+
+
+## Khắc phục lỗi sau khi đăng nhập Discord
+- Bản web đã bổ sung xử lý lỗi OAuth/Discord API/PostgreSQL và ghi traceback vào Logs thay vì chỉ hiện trang Internal Server Error chung.
+- Trên Render kiểm tra đủ `WEB_SECRET_KEY`, `DATABASE_URL`, `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`.
+- `DISCORD_REDIRECT_URI` phải giống tuyệt đối URL callback trong Discord Developer Portal, ví dụ `https://ten-app.onrender.com/callback` (không thêm dấu `/` ở cuối).
+- Mở trang web bằng HTTPS và luôn dùng cùng một hostname; không đổi qua lại giữa domain `onrender.com` và custom domain trong lúc đăng nhập.
+- Sau khi cập nhật code, Deploy lại dịch vụ web. Nếu vẫn lỗi, xem Logs để lấy traceback mới.

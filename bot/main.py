@@ -2,12 +2,13 @@ import asyncio
 import os
 import re
 import time
+import random
 from collections import defaultdict, deque
 from datetime import timedelta
 
 import asyncpg
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -42,6 +43,7 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     auto_role_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     leveling_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     ticket_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     welcome_channel_id BIGINT,
     log_channel_id BIGINT,
     auto_role_id BIGINT,
@@ -58,6 +60,19 @@ CREATE TABLE IF NOT EXISTS moderation_warnings (
     moderator_id BIGINT NOT NULL,
     reason TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS giveaways (
+    id BIGSERIAL PRIMARY KEY,
+    guild_id BIGINT NOT NULL,
+    channel_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL UNIQUE,
+    host_id BIGINT NOT NULL,
+    prize TEXT NOT NULL,
+    winner_count INTEGER NOT NULL DEFAULT 1,
+    ends_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ,
+    status TEXT NOT NULL DEFAULT 'active',
+    winner_ids BIGINT[] NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS member_xp (
     guild_id BIGINT NOT NULL,
@@ -81,6 +96,7 @@ async def ensure_schema():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS spam_window INTEGER NOT NULL DEFAULT 5",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS spam_timeout INTEGER NOT NULL DEFAULT 60",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS caps_percent INTEGER NOT NULL DEFAULT 75",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE",
         ]
         for statement in migrations:
             await conn.execute(statement)
@@ -111,6 +127,8 @@ async def on_ready():
     print(f"Yami online: {bot.user} ({bot.user.id})")
     print(f"Prefix: {PREFIX}")
     print(f"Database: {'connected' if bot.db else 'not configured'}")
+    if not giveaway_scheduler.is_running():
+        giveaway_scheduler.start()
 
 @bot.event
 async def on_message(message):
@@ -275,6 +293,7 @@ async def help_command(ctx):
         inline=False
     )
     embed.add_field(name="Hỗ trợ", value="`.ticket` · `.close`", inline=False)
+    embed.add_field(name="Giveaway", value="`.giveaway <thời_gian> <số_người_trúng> <phần_thưởng>` · `.gwend <message_id>` · `.gwreroll <message_id>`", inline=False)
     embed.set_footer(text="Yami Management")
     await ctx.reply(embed=embed, mention_author=False)
 
@@ -356,6 +375,171 @@ async def rank(ctx, member: discord.Member = None):
     if not row:
         return await ctx.reply(f"{member.mention} chưa có XP.")
     await ctx.reply(f"🏅 **{member.display_name}** · Cấp **{row['level']}** · XP **{row['xp']}**")
+
+
+def parse_giveaway_duration(value):
+    match = re.fullmatch(r"([1-9]\d{0,3})(m|h|d)", value.lower())
+    if not match:
+        return None
+    amount = int(match.group(1))
+    unit = match.group(2)
+    seconds = amount * {"m": 60, "h": 3600, "d": 86400}[unit]
+    if seconds < 60 or seconds > 30 * 86400:
+        return None
+    return seconds
+
+
+async def giveaway_entries(message):
+    try:
+        reaction = next((r for r in message.reactions if str(r.emoji) == "🎉"), None)
+        if reaction is None:
+            return []
+        users = [user async for user in reaction.users()]
+        return [user for user in users if not user.bot]
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+        return []
+
+
+async def finish_giveaway(row, *, reroll=False):
+    channel = bot.get_channel(row["channel_id"])
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(row["channel_id"])
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            return None
+    try:
+        message = await channel.fetch_message(row["message_id"])
+    except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+        if not reroll:
+            await bot.db.execute(
+                "UPDATE giveaways SET status='ended', ended_at=NOW() WHERE message_id=$1",
+                row["message_id"]
+            )
+        return None
+
+    entrants = await giveaway_entries(message)
+    previous = set(row.get("winner_ids") or []) if reroll else set()
+    eligible = [member for member in entrants if member.id not in previous]
+    count = int(row["winner_count"])
+    winners = random.sample(eligible, min(count, len(eligible))) if eligible else []
+
+    if reroll:
+        if not winners:
+            return []
+        new_ids = [member.id for member in winners]
+        await bot.db.execute(
+            "UPDATE giveaways SET winner_ids=array_cat(winner_ids, $1::BIGINT[]) WHERE message_id=$2",
+            new_ids, row["message_id"]
+        )
+        await channel.send(
+            f"🔁 **Giveaway được quay lại!** Phần thưởng: **{row['prize']}**\n"
+            + "Người trúng mới: " + ", ".join(member.mention for member in winners)
+        )
+        return winners
+
+    winner_ids = [member.id for member in winners]
+    await bot.db.execute(
+        "UPDATE giveaways SET status='ended', ended_at=NOW(), winner_ids=$1 WHERE message_id=$2",
+        winner_ids, row["message_id"]
+    )
+    if winners:
+        await channel.send(
+            f"🎉 **Giveaway kết thúc!** Phần thưởng: **{row['prize']}**\n"
+            f"Chúc mừng: " + ", ".join(member.mention for member in winners)
+        )
+    else:
+        await channel.send(
+            f"🎉 Giveaway **{row['prize']}** đã kết thúc nhưng không có người tham gia hợp lệ."
+        )
+    return winners
+
+
+@tasks.loop(seconds=15)
+async def giveaway_scheduler():
+    if not bot.db:
+        return
+    rows = await bot.db.fetch(
+        "SELECT * FROM giveaways WHERE status='active' AND ends_at <= NOW() ORDER BY ends_at LIMIT 20"
+    )
+    for row in rows:
+        await finish_giveaway(row)
+
+
+@giveaway_scheduler.before_loop
+async def before_giveaway_scheduler():
+    await bot.wait_until_ready()
+
+
+@bot.command(name="giveaway", aliases=["gw"])
+@commands.has_permissions(manage_guild=True)
+async def giveaway(ctx, duration: str, winner_count: int, *, prize: str):
+    if not ctx.guild:
+        return
+    settings = await settings_for(ctx.guild.id)
+    if not settings or not settings["giveaway_enabled"]:
+        return await ctx.reply("Giveaway đang tắt. Quản trị viên hãy bật trong Dashboard Yami.")
+    seconds = parse_giveaway_duration(duration)
+    if seconds is None:
+        return await ctx.reply("Thời gian không hợp lệ. Ví dụ: `.giveaway 1h 2 Nitro` (10m, 2h, 1d; tối đa 30 ngày).")
+    if not 1 <= winner_count <= 20:
+        return await ctx.reply("Số người trúng phải từ 1 đến 20.")
+    if not prize.strip() or len(prize) > 200:
+        return await ctx.reply("Phần thưởng phải có từ 1 đến 200 ký tự.")
+
+    ends_at = discord.utils.utcnow() + timedelta(seconds=seconds)
+    embed = discord.Embed(
+        title="🎉 GIVEAWAY",
+        description=(
+            f"**Phần thưởng:** {prize.strip()}\n"
+            f"**Số người trúng:** {winner_count}\n"
+            f"**Người tổ chức:** {ctx.author.mention}\n\n"
+            "Nhấn reaction 🎉 bên dưới để tham gia!"
+        ),
+        color=discord.Color.purple()
+    )
+    embed.add_field(name="Kết thúc", value=f"<t:{int(ends_at.timestamp())}:R>")
+    embed.set_footer(text=f"Yami Giveaway • {ctx.guild.id}")
+    message = await ctx.send(embed=embed)
+    await message.add_reaction("🎉")
+    await bot.db.execute(
+        """INSERT INTO giveaways
+           (guild_id, channel_id, message_id, host_id, prize, winner_count, ends_at)
+           VALUES($1,$2,$3,$4,$5,$6,$7)""",
+        ctx.guild.id, ctx.channel.id, message.id, ctx.author.id,
+        prize.strip(), winner_count, ends_at
+    )
+    await ctx.reply(f"Đã tạo giveaway **{prize.strip()}**. Mã tin nhắn: `{message.id}`", delete_after=12)
+
+
+@bot.command(name="gwend")
+@commands.has_permissions(manage_guild=True)
+async def giveaway_end(ctx, message_id: int):
+    row = await bot.db.fetchrow(
+        "SELECT * FROM giveaways WHERE guild_id=$1 AND message_id=$2 AND status='active'",
+        ctx.guild.id, message_id
+    )
+    if not row:
+        return await ctx.reply("Không tìm thấy giveaway đang diễn ra với mã tin nhắn đó.")
+    await finish_giveaway(row)
+    await ctx.reply("Đã kết thúc giveaway.")
+
+
+@bot.command(name="gwreroll")
+@commands.has_permissions(manage_guild=True)
+async def giveaway_reroll(ctx, message_id: int):
+    row = await bot.db.fetchrow(
+        "SELECT * FROM giveaways WHERE guild_id=$1 AND message_id=$2 AND status='ended'",
+        ctx.guild.id, message_id
+    )
+    if not row:
+        return await ctx.reply("Không tìm thấy giveaway đã kết thúc với mã tin nhắn đó.")
+    winners = await finish_giveaway(row, reroll=True)
+    if winners is None:
+        return await ctx.reply("Không thể truy cập tin nhắn giveaway.")
+    if not winners:
+        return await ctx.reply("Không còn người tham gia hợp lệ để quay lại.")
+    await ctx.reply("Đã quay lại giveaway.")
+
 
 @bot.command()
 async def ticket(ctx):

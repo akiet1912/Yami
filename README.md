@@ -45,3 +45,13 @@ Bản mở rộng dựa trên ZIP bạn gửi. Giữ kiến trúc bot Discord + 
 - Anti-Raid chưa tự động xử lý thành viên mới; không tự kick/ban hàng loạt. Có thể bổ sung cơ chế cảnh báo và xác minh riêng ở bản sau.
 - Không đưa token/secret vào GitHub hoặc gửi trong chat.
 - Backup database trước khi cập nhật bot và dashboard.
+
+
+## Giveaway
+Bật mục **Giveaway** trong Dashboard để cho phép tạo giveaway trên server.
+
+- `.giveaway 1h 2 Nitro` — tạo giveaway kéo dài 1 giờ, chọn 2 người thắng.
+- `.gwend <message_id>` — kết thúc giveaway sớm.
+- `.gwreroll <message_id>` — quay lại người thắng từ những người tham gia còn lại.
+
+Người tham gia nhấn reaction 🎉 dưới bài giveaway. Thời gian hỗ trợ dạng `10m`, `2h`, `1d` (tối đa 30 ngày); số người thắng từ 1 đến 20. Các lệnh quản lý giveaway yêu cầu quyền **Manage Server**. Bot tự kiểm tra và kết thúc giveaway định kỳ, dữ liệu được lưu trong PostgreSQL để tiếp tục sau khi bot khởi động lại.

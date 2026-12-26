@@ -34,6 +34,7 @@ FEATURES = {
     "auto_role_enabled": ("Tự động cấp role", "Cấp role đã chọn cho thành viên mới."),
     "leveling_enabled": ("Hệ thống cấp độ", "Tích lũy XP và thông báo khi lên cấp."),
     "ticket_enabled": ("Hệ thống ticket", "Cho thành viên tạo kênh hỗ trợ riêng."),
+    "giveaway_enabled": ("Giveaway", "Cho phép quản trị viên tạo sự kiện quay thưởng bằng reaction 🎉."),
 }
 
 SCHEMA = """
@@ -84,6 +85,7 @@ def init_db():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS spam_window INTEGER NOT NULL DEFAULT 5",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS spam_timeout INTEGER NOT NULL DEFAULT 60",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS caps_percent INTEGER NOT NULL DEFAULT 75",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE",
         ]
         for sql in migrations:
             conn.execute(sql)

@@ -3,6 +3,8 @@ import os
 import re
 import time
 import random
+import socket
+from urllib.parse import urlsplit, urlunsplit
 from collections import defaultdict, deque
 from datetime import timedelta
 
@@ -13,7 +15,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
-DATABASE_URL = os.getenv("DATABASE_URL", "")
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 PREFIX = "."
 
 intents = discord.Intents.default()
@@ -50,6 +52,11 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     ticket_max_open INTEGER NOT NULL DEFAULT 1,
     ticket_name_prefix TEXT NOT NULL DEFAULT 'ticket',
     ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.',
+    ticket_panel_title TEXT NOT NULL DEFAULT 'Support',
+    ticket_panel_description TEXT NOT NULL DEFAULT 'Nếu bạn cần yêu cầu role hoặc hỗ trợ chung, hãy mở ticket để liên hệ đội ngũ hỗ trợ.',
+    ticket_button_label TEXT NOT NULL DEFAULT 'Inquire',
+    ticket_button_emoji TEXT NOT NULL DEFAULT '📩',
+    ticket_panel_color TEXT NOT NULL DEFAULT '#B026FF',
     giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     events_enabled BOOLEAN NOT NULL DEFAULT TRUE,
     event_winner_role_id BIGINT,
@@ -146,6 +153,11 @@ async def ensure_schema():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_max_open INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_name_prefix TEXT NOT NULL DEFAULT 'ticket'",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_title TEXT NOT NULL DEFAULT 'Support'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_description TEXT NOT NULL DEFAULT 'Nếu bạn cần yêu cầu role hoặc hỗ trợ chung, hãy mở ticket để liên hệ đội ngũ hỗ trợ.'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_button_label TEXT NOT NULL DEFAULT 'Inquire'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_button_emoji TEXT NOT NULL DEFAULT '📩'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_color TEXT NOT NULL DEFAULT '#B026FF'",
         ]
         for statement in migrations:
             await conn.execute(statement)
@@ -873,44 +885,94 @@ async def on_member_update(before, after):
         except (discord.Forbidden, discord.HTTPException): pass
 
 
+async def create_ticket_channel(guild, member):
+    settings = await settings_for(guild.id)
+    if not settings or not settings["ticket_enabled"]:
+        raise RuntimeError("Hệ thống ticket hiện đang tắt.")
+    prefix = (settings.get("ticket_name_prefix") or "ticket").strip().lower()
+    prefix = re.sub(r"[^a-z0-9-]", "-", prefix)[:20] or "ticket"
+    existing = [ch for ch in guild.text_channels if ch.topic and f"yami-ticket-owner:{member.id}" in ch.topic]
+    max_open = max(1, min(10, int(settings.get("ticket_max_open") or 1)))
+    if len(existing) >= max_open:
+        raise RuntimeError(f"Bạn đã đạt giới hạn {max_open} ticket đang mở: " + ", ".join(ch.mention for ch in existing))
+    category = guild.get_channel(settings.get("ticket_category_id")) if settings.get("ticket_category_id") else None
+    if category and not isinstance(category, discord.CategoryChannel):
+        category = None
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        member: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
+        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True, read_message_history=True),
+    }
+    support_role = guild.get_role(settings.get("ticket_support_role_id")) if settings.get("ticket_support_role_id") else None
+    if support_role:
+        overwrites[support_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, manage_messages=True)
+    channel = await guild.create_text_channel(
+        name=f"{prefix}-{member.name.lower().replace(' ', '-')[:35]}", category=category,
+        overwrites=overwrites, topic=f"yami-ticket-owner:{member.id}", reason=f"Ticket được tạo bởi {member}"
+    )
+    greeting = settings.get("ticket_greeting") or "Xin chào! Hãy mô tả vấn đề của bạn."
+    mentions = member.mention + (f" {support_role.mention}" if support_role else "")
+    await channel.send(f"{mentions}\n{greeting}\nDùng `.close` để đóng ticket.")
+    log_channel = guild.get_channel(settings.get("ticket_log_channel_id")) if settings.get("ticket_log_channel_id") else None
+    if log_channel:
+        await log_channel.send(f"🎫 Ticket mới: {channel.mention} • Người tạo: {member.mention}")
+    return channel
+
+
+class TicketPanelView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Inquire", emoji="📩", style=discord.ButtonStyle.primary, custom_id="yami:ticket:create")
+    async def open_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+        try:
+            channel = await create_ticket_channel(interaction.guild, interaction.user)
+            await interaction.response.send_message(f"Đã tạo ticket của bạn: {channel.mention}", ephemeral=True)
+        except RuntimeError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+        except discord.Forbidden:
+            await interaction.response.send_message("Yami thiếu quyền tạo kênh hoặc phân quyền ticket.", ephemeral=True)
+
+
+@bot.command(name="ticketpanel")
+@commands.has_permissions(manage_guild=True)
+async def ticketpanel(ctx):
+    settings = await settings_for(ctx.guild.id)
+    if not settings or not settings["ticket_enabled"]:
+        return await ctx.reply("Hãy bật Hệ thống Ticket trong Dashboard trước.")
+    panel_channel_id = settings.get("ticket_panel_channel_id")
+    channel = ctx.guild.get_channel(panel_channel_id) if panel_channel_id else None
+    if not isinstance(channel, discord.TextChannel):
+        return await ctx.reply("Chưa chọn Kênh đăng bảng Ticket hợp lệ trong Dashboard.")
+    title = settings.get("ticket_panel_title") or "Support"
+    description = settings.get("ticket_panel_description") or "Mở ticket để liên hệ đội ngũ hỗ trợ."
+    color_text = settings.get("ticket_panel_color") or "#B026FF"
+    try:
+        color = discord.Color(int(color_text.lstrip("#"), 16))
+    except ValueError:
+        color = discord.Color.purple()
+    embed = discord.Embed(title=title, description=description, color=color)
+    label = settings.get("ticket_button_label") or "Inquire"
+    emoji = settings.get("ticket_button_emoji") or "📩"
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(label=label[:80], emoji=emoji[:32], style=discord.ButtonStyle.primary, custom_id="yami:ticket:create"))
+    await channel.send(embed=embed, view=view)
+    await ctx.reply(f"Đã đăng bảng Ticket tại {channel.mention}.")
+
+
 @bot.command()
 async def ticket(ctx):
     settings = await settings_for(ctx.guild.id)
-    if not settings or not settings["ticket_enabled"]:
-        return await ctx.reply("Hệ thống ticket hiện đang tắt.")
-    panel_channel_id = settings.get("ticket_panel_channel_id")
+    panel_channel_id = settings.get("ticket_panel_channel_id") if settings else None
     if panel_channel_id and ctx.channel.id != panel_channel_id:
         return await ctx.reply(f"Vui lòng tạo ticket tại <#{panel_channel_id}>.")
-    prefix = (settings.get("ticket_name_prefix") or "ticket").strip().lower()
-    prefix = re.sub(r"[^a-z0-9-]", "-", prefix)[:20] or "ticket"
-    existing = [channel for channel in ctx.guild.text_channels
-                if channel.topic and f"yami-ticket-owner:{ctx.author.id}" in channel.topic]
-    max_open = max(1, min(10, int(settings.get("ticket_max_open") or 1)))
-    if len(existing) >= max_open:
-        return await ctx.reply(f"Bạn đã đạt giới hạn {max_open} ticket đang mở: " + ", ".join(ch.mention for ch in existing))
-    category = ctx.guild.get_channel(settings.get("ticket_category_id")) if settings.get("ticket_category_id") else None
-    if category and not isinstance(category, discord.CategoryChannel): category = None
-    overwrites = {
-        ctx.guild.default_role: discord.PermissionOverwrite(view_channel=False),
-        ctx.author: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
-        ctx.guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True, read_message_history=True)
-    }
-    support_role_id = settings.get("ticket_support_role_id")
-    support_role = ctx.guild.get_role(support_role_id) if support_role_id else None
-    if support_role:
-        overwrites[support_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, manage_messages=True)
-    channel = await ctx.guild.create_text_channel(
-        name=f"{prefix}-{ctx.author.name.lower().replace(' ', '-')[:35]}", category=category,
-        overwrites=overwrites, topic=f"yami-ticket-owner:{ctx.author.id}",
-        reason=f"Ticket được tạo bởi {ctx.author}"
-    )
-    greeting = settings.get("ticket_greeting") or "Xin chào! Hãy mô tả vấn đề của bạn."
-    mentions = ctx.author.mention + (f" {support_role.mention}" if support_role else "")
-    await channel.send(f"{mentions}\n{greeting}\nDùng `.close` để đóng ticket.")
-    log_channel_id = settings.get("ticket_log_channel_id")
-    log_channel = ctx.guild.get_channel(log_channel_id) if log_channel_id else None
-    if log_channel: await log_channel.send(f"🎫 Ticket mới: {channel.mention} • Người tạo: {ctx.author.mention}")
-    await ctx.reply(f"Đã tạo ticket: {channel.mention}")
+    try:
+        channel = await create_ticket_channel(ctx.guild, ctx.author)
+        await ctx.reply(f"Đã tạo ticket: {channel.mention}")
+    except RuntimeError as exc:
+        await ctx.reply(str(exc))
+    except discord.Forbidden:
+        await ctx.reply("Yami thiếu quyền tạo kênh hoặc phân quyền ticket.")
 
 @bot.command()
 async def close(ctx):
@@ -946,13 +1008,62 @@ async def on_command_error(ctx, error):
         print(f"Command error: {error}")
         await ctx.reply("Đã xảy ra lỗi khi thực hiện lệnh.")
 
+def prepare_database_url(raw_url: str) -> tuple[str, str]:
+    """Chuẩn hóa URL PostgreSQL và lấy hostname để báo lỗi an toàn."""
+    parsed = urlsplit(raw_url)
+    if parsed.scheme not in ("postgres", "postgresql"):
+        raise RuntimeError("DATABASE_URL không hợp lệ: cần URL postgres:// hoặc postgresql://.")
+    if not parsed.hostname:
+        raise RuntimeError("DATABASE_URL không có hostname PostgreSQL.")
+    # asyncpg/Render: dùng SSL cho kết nối database từ máy chủ bên ngoài.
+    normalized = raw_url
+    if parsed.scheme == "postgres":
+        normalized = urlunsplit(("postgresql", parsed.netloc, parsed.path, parsed.query, parsed.fragment))
+    return normalized, parsed.hostname
+
+
+async def connect_database():
+    if not DATABASE_URL:
+        raise RuntimeError("Thiếu DATABASE_URL trong Variables của SillyDev.")
+    db_url, db_host = prepare_database_url(DATABASE_URL)
+    print(f"[DATABASE] Đang kết nối PostgreSQL host={db_host}")
+    last_error = None
+    for attempt in range(1, 6):
+        try:
+            pool = await asyncpg.create_pool(
+                dsn=db_url,
+                min_size=1,
+                max_size=5,
+                ssl="require",
+                timeout=20,
+                command_timeout=60,
+            )
+            print("[DATABASE] Kết nối PostgreSQL thành công.")
+            return pool
+        except (OSError, asyncpg.PostgresError, asyncio.TimeoutError) as exc:
+            last_error = exc
+            print(f"[DATABASE] Kết nối lần {attempt}/5 thất bại: {type(exc).__name__}: {exc}")
+            if attempt < 5:
+                await asyncio.sleep(min(attempt * 3, 12))
+
+    if isinstance(last_error, socket.gaierror):
+        raise RuntimeError(
+            f"Không phân giải được hostname PostgreSQL '{db_host}'. "
+            "SillyDev không truy cập được Internal Database URL của Render. "
+            "Hãy đặt DATABASE_URL bằng External Database URL trong Render > PostgreSQL > Connect."
+        ) from last_error
+    raise RuntimeError(
+        f"Không kết nối được PostgreSQL tại host '{db_host}'. "
+        "Kiểm tra External Database URL, mật khẩu và trạng thái database trên Render."
+    ) from last_error
+
+
 async def main():
     if not TOKEN:
-        raise RuntimeError("Thiếu DISCORD_TOKEN trong biến môi trường.")
-    if not DATABASE_URL:
-        raise RuntimeError("Thiếu DATABASE_URL. Bot và dashboard cần dùng chung PostgreSQL.")
-    bot.db = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5)
+        raise RuntimeError("Thiếu DISCORD_TOKEN trong biến môi trường của SillyDev.")
+    bot.db = await connect_database()
     await ensure_schema()
+    bot.add_view(TicketPanelView())
     try:
         await bot.start(TOKEN)
     finally:

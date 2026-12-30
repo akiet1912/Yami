@@ -67,7 +67,7 @@ SECTION_FIELDS = {
     "events": ["event_winner_role_id", "giveaway_winner_role_id"],
     "roles": ["auto_role_id", "event_winner_role_id", "giveaway_winner_role_id"],
     "settings": ["welcome_channel_id", "log_channel_id", "auto_role_id"],
-    "ticket": ["ticket_panel_channel_id", "ticket_category_id", "ticket_log_channel_id", "ticket_support_role_id", "ticket_max_open", "ticket_name_prefix", "ticket_greeting"],
+    "ticket": ["ticket_panel_channel_id", "ticket_category_id", "ticket_log_channel_id", "ticket_support_role_id", "ticket_max_open", "ticket_name_prefix", "ticket_greeting", "ticket_panel_title", "ticket_panel_description", "ticket_button_label", "ticket_button_emoji", "ticket_panel_color"],
 }
 
 SCHEMA = """
@@ -85,6 +85,11 @@ CREATE TABLE IF NOT EXISTS guild_settings (
  ticket_max_open INTEGER NOT NULL DEFAULT 1,
  ticket_name_prefix TEXT NOT NULL DEFAULT 'ticket',
  ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.',
+ ticket_panel_title TEXT NOT NULL DEFAULT 'Support',
+ ticket_panel_description TEXT NOT NULL DEFAULT 'Nếu bạn cần yêu cầu role hoặc hỗ trợ chung, hãy mở ticket để liên hệ đội ngũ hỗ trợ.',
+ ticket_button_label TEXT NOT NULL DEFAULT 'Inquire',
+ ticket_button_emoji TEXT NOT NULL DEFAULT '📩',
+ ticket_panel_color TEXT NOT NULL DEFAULT '#B026FF',
  giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE,
  events_enabled BOOLEAN NOT NULL DEFAULT TRUE,
  event_winner_role_id BIGINT,
@@ -147,6 +152,11 @@ def init_db():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_max_open INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_name_prefix TEXT NOT NULL DEFAULT 'ticket'",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_title TEXT NOT NULL DEFAULT 'Support'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_description TEXT NOT NULL DEFAULT 'Nếu bạn cần yêu cầu role hoặc hỗ trợ chung, hãy mở ticket để liên hệ đội ngũ hỗ trợ.'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_button_label TEXT NOT NULL DEFAULT 'Inquire'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_button_emoji TEXT NOT NULL DEFAULT '📩'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_color TEXT NOT NULL DEFAULT '#B026FF'",
             "CREATE TABLE IF NOT EXISTS oauth_sessions (session_id TEXT PRIMARY KEY, user_id BIGINT, access_token TEXT NOT NULL, refresh_token TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
             "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS user_id BIGINT",
             "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS access_token TEXT",
@@ -279,22 +289,24 @@ DASHBOARD = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewp
 </style><main class=wrap><div class=dashboard-shell>
 <aside class=sidebar><div class=side-head><a class=brand href='/servers'>YAMI<span>.</span></a><div class=side-server>{{ guild.name }}</div></div><div class=side-label>QUẢN LÝ MÁY CHỦ</div><nav class=side-nav>{% for key,item in sections.items() %}<a href='{{ url_for("dashboard",guild_id=guild.id,section=key) }}' class='{% if section==key %}active{% endif %}'><span class=side-icon>{{ item[1] }}</span>{{ item[0] }}</a>{% endfor %}</nav></aside>
 <div class=dash-main><nav class=dash-top><a class=brand href='/servers'>YAMI<span>.</span></a><div class=profile-area><a href='/servers' class=muted>← Máy chủ</a><details class=profile-menu><summary><img class=profile-avatar src='{{ avatar_url }}' alt='Avatar'><span class=profile-name>{{ user.username }}</span><span class=profile-caret>▾</span></summary><div class=profile-dropdown><a href='/servers'>▦ Máy chủ của tôi</a><a href='/switch-account'>⇄ Đổi tài khoản</a><a class=logout href='/logout'>↪ Đăng xuất</a></div></details></div></nav>
-<section class=dash-content><div class=tag>SERVER CONTROL</div><h1 class=dash-title>{{ guild.name }} · {{ sections[section][0] }}</h1><p class=dash-desc>{{ sections[section][2] }}</p>{% if saved %}<div class=notice>Đã lưu mục {{ sections[section][0] }} thành công.</div>{% endif %}
+<section class=dash-content><div class=tag>SERVER CONTROL</div><h1 class=dash-title>{{ guild.name }} · {{ sections[section][0] }}</h1><p class=dash-desc>{{ sections[section][2] }}</p>{% if saved %}<div class=notice>Đã lưu mục {{ sections[section][0] }} thành công.</div>{% endif %}{% if save_error %}<div class=notice style="border:1px solid #b85b68;color:#ffd5dc">{{ save_error }}</div>{% endif %}
 {% if section == "overview" %}<div class=panel><h2 style='margin-top:0'>Xin chào 👋</h2><p class=muted>Chọn một mục ở thanh bên trái để cấu hình riêng. Mỗi trang chỉ hiển thị những thiết lập thuộc chức năng đó.</p></div><div class=empty-overview>{% for key,item in sections.items() if key != "overview" %}<a class=overview-tile href='{{ url_for("dashboard",guild_id=guild.id,section=key) }}'><span>{{ item[1] }}</span><strong>{{ item[0] }}</strong><small>{{ item[2] }}</small></a>{% endfor %}</div>
 {% else %}<form method=post class=dash-section><input type=hidden name=csrf value='{{ csrf }}'><input type=hidden name=section value='{{ section }}'>
 {% if section in feature_groups %}<h2 style='margin-top:0'>Bật / tắt chức năng</h2>{% for key in feature_groups[section] %}{% set item=features.get(key) %}{% if item %}<div class=feature><div><strong>{{ item[0] }}</strong><p>{{ item[1] }}</p></div><label class=switch><input type=checkbox name='{{ key }}' {% if settings and settings[key] %}checked{% endif %}><span class=slider></span></label></div>{% endif %}{% endfor %}{% endif %}
 {% if section == "security" %}<h3>Kênh nhật ký và giới hạn bảo mật</h3><div class=grid><label class=field>Kênh nhật ký (ID)<input name=log_channel_id type=number min=1 value='{{ settings.log_channel_id if settings and settings.log_channel_id else "" }}'></label><label class=field>Số tin nhắn spam<input name=spam_limit type=number min=3 max=20 value='{{ settings.spam_limit if settings else 6 }}'></label><label class=field>Cửa sổ chống spam (giây)<input name=spam_window type=number min=2 max=30 value='{{ settings.spam_window if settings else 5 }}'></label><label class=field>Timeout spam (giây)<input name=spam_timeout type=number min=10 max=10080 value='{{ settings.spam_timeout if settings else 60 }}'></label><label class=field>Tỷ lệ chữ HOA (%)<input name=caps_percent type=number min=50 max=100 value='{{ settings.caps_percent if settings else 75 }}'></label></div>
 {% elif section == "community" %}<h3>Kênh chào mừng và role mặc định</h3><div class=grid><label class=field>Kênh chào mừng (ID)<input name=welcome_channel_id type=number min=1 value='{{ settings.welcome_channel_id if settings and settings.welcome_channel_id else "" }}'></label><label class=field>Role tự động (ID)<input name=auto_role_id type=number min=1 value='{{ settings.auto_role_id if settings and settings.auto_role_id else "" }}'></label></div>
 {% elif section == "engagement" %}<div class=notice>Giveaway được bật/tắt tại đây. Cấu hình role người thắng nằm trong mục Vai trò.</div>
-{% elif section == "ticket" %}<h3>Thiết lập kênh Ticket</h3><p class=muted>Nhập ID kênh / danh mục / role Discord. Bot cần quyền xem kênh, gửi tin nhắn và quản lý kênh.</p><div class=grid>
-<label class=field>Kênh nhận lệnh tạo ticket (ID)<input name=ticket_panel_channel_id type=number min=1 placeholder='Để trống: dùng lệnh ở mọi kênh' value='{{ settings.ticket_panel_channel_id if settings and settings.ticket_panel_channel_id else "" }}'></label>
+{% elif section == "ticket" %}<h3>Bảng Ticket giống mẫu Support</h3><p class=muted>Chọn kênh đăng bảng, tùy chỉnh nội dung và nút bấm. Sau khi lưu, dùng lệnh <b>.ticketpanel</b> trong Discord để bot đăng bảng.</p><div class=grid>
+<label class=field>Kênh đăng bảng Ticket (ID)<input name=ticket_panel_channel_id type=number min=1 placeholder='ID kênh sẽ hiện bảng Support' value='{{ settings.ticket_panel_channel_id if settings and settings.ticket_panel_channel_id else "" }}'></label>
 <label class=field>Danh mục chứa ticket (ID)<input name=ticket_category_id type=number min=1 value='{{ settings.ticket_category_id if settings and settings.ticket_category_id else "" }}'></label>
-<label class=field>Kênh lưu nhật ký ticket (ID)<input name=ticket_log_channel_id type=number min=1 value='{{ settings.ticket_log_channel_id if settings and settings.ticket_log_channel_id else "" }}'></label>
+<label class=field>Kênh nhật ký ticket (ID)<input name=ticket_log_channel_id type=number min=1 value='{{ settings.ticket_log_channel_id if settings and settings.ticket_log_channel_id else "" }}'></label>
 <label class=field>Role hỗ trợ (ID)<input name=ticket_support_role_id type=number min=1 value='{{ settings.ticket_support_role_id if settings and settings.ticket_support_role_id else "" }}'></label>
 <label class=field>Số ticket mở tối đa / người<input name=ticket_max_open type=number min=1 max=10 value='{{ settings.ticket_max_open if settings else 1 }}'></label>
-<label class=field>Tên tiền tố kênh<input name=ticket_name_prefix maxlength=20 value='{{ settings.ticket_name_prefix if settings and settings.ticket_name_prefix else "ticket" }}'></label></div>
-<label class=field>Lời chào khi mở ticket<textarea name=ticket_greeting rows=4 maxlength=1500>{{ settings.ticket_greeting if settings and settings.ticket_greeting else "Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất." }}</textarea></label>
-<div class=notice>Thành viên tạo ticket bằng lệnh <b>.ticket</b> (hoặc prefix bot đang cấu hình). Mục kênh nhận lệnh dùng để giới hạn nơi được tạo ticket; hiện chưa phải bảng nút bấm tự đăng.</div>
+<label class=field>Tiền tố tên kênh ticket<input name=ticket_name_prefix maxlength=20 value='{{ settings.ticket_name_prefix if settings and settings.ticket_name_prefix else "ticket" }}'></label></div>
+<h3>Nội dung bảng hiển thị</h3><div class=grid><label class=field>Tiêu đề<input name=ticket_panel_title maxlength=100 value='{{ settings.ticket_panel_title if settings and settings.ticket_panel_title else "Support" }}'></label><label class=field>Tên nút<input name=ticket_button_label maxlength=40 value='{{ settings.ticket_button_label if settings and settings.ticket_button_label else "Inquire" }}'></label><label class=field>Emoji nút<input name=ticket_button_emoji maxlength=16 value='{{ settings.ticket_button_emoji if settings and settings.ticket_button_emoji else "📩" }}'></label><label class=field>Màu khung (HEX)<input name=ticket_panel_color maxlength=7 placeholder='#B026FF' value='{{ settings.ticket_panel_color if settings and settings.ticket_panel_color else "#B026FF" }}'></label></div>
+<label class=field>Mô tả bảng<textarea name=ticket_panel_description rows=5 maxlength=3500>{{ settings.ticket_panel_description if settings and settings.ticket_panel_description else "Nếu bạn cần yêu cầu role hoặc hỗ trợ chung, hãy mở ticket để liên hệ đội ngũ hỗ trợ!\n\n• Yêu cầu role\n• Khôi phục vật phẩm\n• Câu hỏi / hỗ trợ chung\n\nVui lòng cung cấp đầy đủ thông tin khi mở ticket." }}</textarea></label>
+<label class=field>Lời chào bên trong ticket<textarea name=ticket_greeting rows=3 maxlength=1500>{{ settings.ticket_greeting if settings and settings.ticket_greeting else "Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất." }}</textarea></label>
+<div class=notice>Quy trình: Lưu thiết lập → dùng <b>.ticketpanel</b> trong Discord để đăng bảng. Thành viên bấm nút trên bảng để mở ticket, không cần gõ lệnh.</div>
 {% elif section == "events" %}<h3>Cấu hình Event</h3><div class=grid><label class=field>Role Event Winner (ID)<input name=event_winner_role_id type=number min=1 value='{{ settings.event_winner_role_id if settings and settings.event_winner_role_id else "" }}'></label><label class=field>Role Giveaway Winner (ID)<input name=giveaway_winner_role_id type=number min=1 value='{{ settings.giveaway_winner_role_id if settings and settings.giveaway_winner_role_id else "" }}'></label></div><p class=muted>Event không giới hạn người tham gia. Role Event Winner mặc định 7 ngày; Giveaway Winner 3 ngày.</p>
 {% elif section == "roles" %}<h3>Role tự động</h3><div class=grid><label class=field>Role tự động cho thành viên mới (ID)<input name=auto_role_id type=number min=1 value='{{ settings.auto_role_id if settings and settings.auto_role_id else "" }}'></label><label class=field>Role Event Winner (ID)<input name=event_winner_role_id type=number min=1 value='{{ settings.event_winner_role_id if settings and settings.event_winner_role_id else "" }}'></label><label class=field>Role Giveaway Winner (ID)<input name=giveaway_winner_role_id type=number min=1 value='{{ settings.giveaway_winner_role_id if settings and settings.giveaway_winner_role_id else "" }}'></label></div><p class=muted>Mỗi role có bộ đếm độc lập, không ảnh hưởng role khác.</p>
 {% elif section == "settings" %}<h3>Cấu hình kênh</h3><div class=grid><label class=field>Kênh chào mừng (ID)<input name=welcome_channel_id type=number min=1 value='{{ settings.welcome_channel_id if settings and settings.welcome_channel_id else "" }}'></label><label class=field>Kênh nhật ký (ID)<input name=log_channel_id type=number min=1 value='{{ settings.log_channel_id if settings and settings.log_channel_id else "" }}'></label><label class=field>Role tự động (ID)<input name=auto_role_id type=number min=1 value='{{ settings.auto_role_id if settings and settings.auto_role_id else "" }}'></label></div>{% endif %}
@@ -426,43 +438,56 @@ def dashboard(guild_id):
     if section not in DASHBOARD_SECTIONS:
         abort(404)
     saved = False
+    save_error = None
     if request.method == "POST":
         if request.form.get("csrf") != session.get("csrf"):
             abort(400)
-        updates = {key: key in request.form for key in SECTION_FEATURES.get(section, [])}
-        for name in SECTION_FIELDS.get(section, []):
-            if name in request.form:
-                raw = request.form.get(name, "").strip()
-                # Các trường ID và giới hạn là số; tên tiền tố và lời chào là văn bản.
-                if name in {"ticket_name_prefix", "ticket_greeting"}:
-                    updates[name] = raw
-                elif name == "ticket_max_open":
-                    updates[name] = max(1, min(10, int(raw or "1")))
-                else:
-                    updates[name] = int(raw) if raw else None
-        if section == "security":
-            updates.update({
-                "spam_limit": max(3, min(20, int(request.form.get("spam_limit", 6)))),
-                "spam_window": max(2, min(30, int(request.form.get("spam_window", 5)))),
-                "spam_timeout": max(10, min(10080, int(request.form.get("spam_timeout", 60)))),
-                "caps_percent": max(50, min(100, int(request.form.get("caps_percent", 75)))),
-            })
-        if updates:
-            columns = ["guild_id", "guild_name", *updates.keys()]
-            placeholders = ",".join(["%s"] * len(columns))
-            assignments = ",".join([f"{key}=EXCLUDED.{key}" for key in updates])
-            sql = (f"INSERT INTO guild_settings ({','.join(columns)}) VALUES ({placeholders}) "
-                   f"ON CONFLICT (guild_id) DO UPDATE SET guild_name=EXCLUDED.guild_name,{assignments},updated_at=NOW()")
-            with db() as conn:
-                conn.execute(sql, [guild_id, guild["name"], *updates.values()])
-        saved = True
+        try:
+            updates = {key: key in request.form for key in SECTION_FEATURES.get(section, [])}
+            for name in SECTION_FIELDS.get(section, []):
+                if name in request.form:
+                    raw = request.form.get(name, "").strip()
+                    if name in {"ticket_name_prefix", "ticket_greeting", "ticket_panel_title", "ticket_panel_description", "ticket_button_label", "ticket_button_emoji"}:
+                        updates[name] = raw
+                    elif name == "ticket_panel_color":
+                        if not re.fullmatch(r"#[0-9A-Fa-f]{6}", raw or "#B026FF"):
+                            raise ValueError("Màu bảng phải có dạng HEX, ví dụ #B026FF.")
+                        updates[name] = raw or "#B026FF"
+                    elif name == "ticket_max_open":
+                        value = int(raw or "1")
+                        if not 1 <= value <= 10:
+                            raise ValueError("Số ticket mở tối đa phải từ 1 đến 10.")
+                        updates[name] = value
+                    else:
+                        value = int(raw) if raw else None
+                        if value is not None and value <= 0:
+                            raise ValueError("ID Discord phải là số nguyên dương.")
+                        updates[name] = value
+            if section == "security":
+                updates.update({
+                    "spam_limit": max(3, min(20, int(request.form.get("spam_limit", 6)))),
+                    "spam_window": max(2, min(30, int(request.form.get("spam_window", 5)))),
+                    "spam_timeout": max(10, min(10080, int(request.form.get("spam_timeout", 60)))),
+                    "caps_percent": max(50, min(100, int(request.form.get("caps_percent", 75)))),
+                })
+            if updates:
+                columns = ["guild_id", "guild_name", *updates.keys()]
+                placeholders = ",".join(["%s"] * len(columns))
+                assignments = ",".join([f"{key}=EXCLUDED.{key}" for key in updates])
+                sql = (f"INSERT INTO guild_settings ({','.join(columns)}) VALUES ({placeholders}) "
+                       f"ON CONFLICT (guild_id) DO UPDATE SET guild_name=EXCLUDED.guild_name,{assignments},updated_at=NOW()")
+                with db() as conn:
+                    conn.execute(sql, [guild_id, guild["name"], *updates.values()])
+            saved = True
+        except ValueError as exc:
+            save_error = str(exc) or "Dữ liệu nhập không hợp lệ. Hãy kiểm tra lại các ô ID và giới hạn."
     session["csrf"] = secrets.token_urlsafe(32)
     with db() as conn:
         settings = conn.execute("SELECT * FROM guild_settings WHERE guild_id=%s", (guild_id,)).fetchone()
     return render_template_string(
         DASHBOARD, guild=guild, settings=settings, features=FEATURES,
         sections=DASHBOARD_SECTIONS, feature_groups=SECTION_FEATURES,
-        section=section, saved=saved, csrf=session["csrf"],
+        section=section, saved=saved, save_error=save_error, csrf=session["csrf"],
         user=session["user"], avatar_url=avatar_url(session["user"])
     )
 

@@ -22,7 +22,7 @@ Bản mở rộng dựa trên ZIP bạn gửi. Giữ kiến trúc bot Discord + 
 - Upload `requirements-bot.txt` vào thư mục gốc.
 - Startup: `PY_FILE=bot/main.py`
 - Variables: `DISCORD_TOKEN` và `DATABASE_URL`.
-- `DATABASE_URL` phải là cùng database PostgreSQL mà dashboard dùng.
+- `DATABASE_URL` phải là **External Database URL** lấy tại Render > PostgreSQL > Connect (không dùng Internal Database URL vì SillyDev nằm ngoài mạng nội bộ Render). Có thể dùng cùng database với dashboard; giữ nguyên URL đầy đủ, không đăng công khai.
 - Cài dependencies từ `requirements-bot.txt`, sau đó Restart.
 
 ## Render (Dashboard)
@@ -72,3 +72,7 @@ Bật **Hệ thống Event** trong Dashboard. Quản trị viên dùng:
 - Role `💎 — BOOSTER` (hoặc `BOOSTER`) được tự cấp khi thành viên bắt đầu boost và gỡ khi boost kết thúc; role này không dùng timer.
 
 Yami cần quyền **Manage Roles**, và role Yami phải nằm cao hơn mọi role mà bot cần cấp/gỡ. Các role mặc định cần tạo trong Discord trước khi dùng. Sao lưu PostgreSQL trước khi deploy bản cập nhật.
+
+
+## Sửa kết nối PostgreSQL cho bot chạy ngoài Render
+Bản bot này tự chuẩn hóa `postgres://`/`postgresql://`, bật SSL bắt buộc khi kết nối PostgreSQL, thử kết nối lại tối đa 5 lần và in hostname (không in mật khẩu). Nếu hostname không phân giải được, log sẽ nói rõ cần External Database URL. Không cần sửa code để đổi URL: thay biến `DATABASE_URL` trong SillyDev Startup/Variables.

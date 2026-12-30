@@ -926,13 +926,36 @@ class TicketPanelView(discord.ui.View):
 
     @discord.ui.button(label="Ticket", emoji="📩", style=discord.ButtonStyle.primary, custom_id="yami:ticket:create")
     async def open_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+        # Acknowledge the Discord interaction immediately. Creating a channel,
+        # applying permission overwrites and sending log messages can exceed 3s.
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
+            if interaction.guild is None:
+                return await interaction.followup.send(
+                    "Ticket chỉ có thể được mở trong máy chủ Discord.", ephemeral=True
+                )
             channel = await create_ticket_channel(interaction.guild, interaction.user)
-            await interaction.response.send_message(f"Đã tạo ticket của bạn: {channel.mention}", ephemeral=True)
+            await interaction.followup.send(
+                f"Đã tạo ticket của bạn: {channel.mention}", ephemeral=True
+            )
         except RuntimeError as exc:
-            await interaction.response.send_message(str(exc), ephemeral=True)
+            await interaction.followup.send(str(exc), ephemeral=True)
         except discord.Forbidden:
-            await interaction.response.send_message("Yami thiếu quyền tạo kênh hoặc phân quyền ticket.", ephemeral=True)
+            await interaction.followup.send(
+                "Yami thiếu quyền tạo kênh hoặc phân quyền ticket. Hãy cấp quyền Manage Channels và View Channels.",
+                ephemeral=True,
+            )
+        except discord.HTTPException as exc:
+            print(f"[TICKET] Discord API error while creating ticket: {type(exc).__name__}: {exc}")
+            await interaction.followup.send(
+                "Discord không thể tạo kênh ticket lúc này. Hãy kiểm tra quyền của bot và thử lại.",
+                ephemeral=True,
+            )
+        except Exception as exc:
+            print(f"[TICKET] Unexpected error: {type(exc).__name__}: {exc}")
+            await interaction.followup.send(
+                "Đã xảy ra lỗi khi tạo ticket. Lỗi đã được ghi vào log bot.", ephemeral=True
+            )
 
 
 @bot.command(name="ticketpanel")

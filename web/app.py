@@ -44,6 +44,29 @@ FEATURES = {
     "giveaway_enabled": ("Giveaway", "Cho phép quản trị viên tạo sự kiện quay thưởng bằng reaction 🎉."),
 }
 
+DASHBOARD_SECTIONS = {
+    "overview": ("Tổng quan", "▦", "Tổng quan cấu hình máy chủ"),
+    "security": ("Bảo mật", "🛡️", "Anti-Spam, Anti-Link, Anti-Caps và nhật ký"),
+    "community": ("Cộng đồng", "👥", "Chào mừng, role tự động và cấp độ"),
+    "engagement": ("Tương tác", "🎫", "Ticket và Giveaway"),
+    "events": ("Sự kiện", "🏆", "Event và role người chiến thắng"),
+    "roles": ("Vai trò", "♛", "Cấu hình role được bot tự động cấp"),
+    "settings": ("Cài đặt", "⚙️", "Thiết lập kênh và ngưỡng hoạt động"),
+}
+SECTION_FEATURES = {
+    "security": ["logging_enabled", "anti_spam_enabled", "anti_link_enabled", "anti_caps_enabled"],
+    "community": ["welcome_enabled", "auto_role_enabled", "leveling_enabled"],
+    "engagement": ["ticket_enabled", "giveaway_enabled"],
+    "events": ["events_enabled"],
+}
+SECTION_FIELDS = {
+    "security": ["log_channel_id", "spam_limit", "spam_window", "spam_timeout", "caps_percent"],
+    "community": ["welcome_channel_id", "auto_role_id"],
+    "events": ["event_winner_role_id", "giveaway_winner_role_id"],
+    "roles": ["auto_role_id", "event_winner_role_id", "giveaway_winner_role_id"],
+    "settings": ["welcome_channel_id", "log_channel_id", "auto_role_id"],
+}
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS guild_settings (
  guild_id BIGINT PRIMARY KEY, guild_name TEXT NOT NULL DEFAULT '',
@@ -53,6 +76,9 @@ CREATE TABLE IF NOT EXISTS guild_settings (
  leveling_enabled BOOLEAN NOT NULL DEFAULT FALSE,
  ticket_enabled BOOLEAN NOT NULL DEFAULT FALSE,
  giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+ events_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+ event_winner_role_id BIGINT,
+ giveaway_winner_role_id BIGINT,
  anti_link_enabled BOOLEAN NOT NULL DEFAULT FALSE,
  anti_caps_enabled BOOLEAN NOT NULL DEFAULT FALSE,
  auto_role_enabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -101,6 +127,9 @@ def init_db():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS spam_timeout INTEGER NOT NULL DEFAULT 60",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS caps_percent INTEGER NOT NULL DEFAULT 75",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS events_enabled BOOLEAN NOT NULL DEFAULT TRUE",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS event_winner_role_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS giveaway_winner_role_id BIGINT",
             "CREATE TABLE IF NOT EXISTS oauth_sessions (session_id TEXT PRIMARY KEY, user_id BIGINT, access_token TEXT NOT NULL, refresh_token TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
             "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS user_id BIGINT",
             "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS access_token TEXT",
@@ -217,7 +246,33 @@ HOME = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport c
 
 SERVERS = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Máy chủ • Yami</title><style>""" + STYLE + """</style><main class=wrap><nav class=top><a class=brand href='/'>YAMI<span>.</span></a><div class=profile-area><details class=profile-menu><summary><img class=profile-avatar src='{{ avatar_url }}' alt='Avatar'><span class=profile-name>{{ user.username }}</span><span class=profile-caret>▾</span></summary><div class=profile-dropdown><a href='/servers'>▦ Máy chủ của tôi</a><a href='/switch-account'>⇄ Đổi tài khoản</a><a class=logout href='/logout'>↪ Đăng xuất</a></div></details></div></nav><section class=hero><div class=tag>YOUR SERVERS</div><h1>Chọn máy chủ</h1><p class=muted>Chỉ server bạn sở hữu hoặc có quyền Quản lý máy chủ mới được hiển thị.</p></section>{% if not servers %}<div class=panel>Không tìm thấy máy chủ phù hợp.</div>{% endif %}<div class=grid>{% for g in servers %}<a class='panel server-link' href='{{ url_for("dashboard",guild_id=g.id) }}'><div class=server><div class=avatar>{{ g.name[:1]|upper }}</div><div><strong>{{ g.name }}</strong><div class=muted>Thiết lập Yami →</div></div></div></a>{% endfor %}</div></main></html>"""
 
-DASHBOARD = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{{ guild.name }} • Yami</title><style>""" + STYLE + """</style><main class=wrap><nav class=top><a class=brand href='/servers'>YAMI<span>.</span></a><div class=profile-area><a href='/servers' class=muted>← Máy chủ</a><details class=profile-menu><summary><img class=profile-avatar src='{{ avatar_url }}' alt='Avatar'><span class=profile-name>{{ user.username }}</span><span class=profile-caret>▾</span></summary><div class=profile-dropdown><a href='/servers'>▦ Máy chủ của tôi</a><a href='/switch-account'>⇄ Đổi tài khoản</a><a class=logout href='/logout'>↪ Đăng xuất</a></div></details></div></nav><section class=hero><div class=tag>SERVER CONTROL</div><h1>{{ guild.name }}</h1><p class=muted>Thay đổi được lưu vào PostgreSQL và bot sẽ đọc cấu hình này.</p></section>{% if saved %}<div class=notice>Đã lưu cấu hình thành công.</div>{% endif %}<form method=post class=panel><input type=hidden name=csrf value='{{ csrf }}'><h2>Hệ thống</h2>{% for key,item in features.items() %}<div class=feature><div><strong>{{ item[0] }}</strong><p>{{ item[1] }}</p></div><label class=switch><input type=checkbox name='{{ key }}' {% if settings and settings[key] %}checked{% endif %}><span class=slider></span></label></div>{% endfor %}<h2 style='margin-top:28px'>Cấu hình chi tiết</h2><div class=grid><label class=field>Kênh chào mừng (ID)<input name=welcome_channel_id type=number min=1 value='{{ settings.welcome_channel_id if settings and settings.welcome_channel_id else "" }}' placeholder='Để trống = kênh mặc định'></label><label class=field>Kênh nhật ký (ID)<input name=log_channel_id type=number min=1 value='{{ settings.log_channel_id if settings and settings.log_channel_id else "" }}' placeholder='Nhập ID kênh log'></label><label class=field>Role tự động (ID)<input name=auto_role_id type=number min=1 value='{{ settings.auto_role_id if settings and settings.auto_role_id else "" }}' placeholder='Nhập ID role'></label><label class=field>Số tin nhắn spam<input name=spam_limit type=number min=3 max=20 value='{{ settings.spam_limit if settings else 6 }}'></label><label class=field>Cửa sổ chống spam (giây)<input name=spam_window type=number min=2 max=30 value='{{ settings.spam_window if settings else 5 }}'></label><label class=field>Timeout spam (giây)<input name=spam_timeout type=number min=10 max=10080 value='{{ settings.spam_timeout if settings else 60 }}'></label><label class=field>Tỷ lệ chữ HOA (%)<input name=caps_percent type=number min=50 max=100 value='{{ settings.caps_percent if settings else 75 }}'></label></div><p class=muted style='font-size:12px'>Có thể bật/tắt từng module. Bot cần được cấp quyền phù hợp và role bot phải cao hơn role tự động cấp.</p><div style='text-align:right;margin-top:18px'><button class=btn type=submit>Lưu cấu hình</button></div></form><div class=foot>Yami Management • Dashboard</div></main></html>"""
+DASHBOARD = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{{ guild.name }} • Yami</title><style>""" + STYLE + """
+.dashboard-shell{display:grid;grid-template-columns:248px minmax(0,1fr);gap:20px;align-items:start}
+.sidebar{position:sticky;top:18px;background:linear-gradient(160deg,#191c2e,#111422);border:1px solid var(--line);border-radius:18px;padding:15px;min-height:calc(100vh - 36px)}
+.side-head{padding:8px 9px 16px;border-bottom:1px solid var(--line);margin-bottom:12px}.side-server{font-size:13px;color:var(--muted);overflow-wrap:anywhere;margin-top:5px}
+.side-label{font-size:10px;letter-spacing:1.7px;color:#858ba8;font-weight:800;padding:10px 10px 7px}.side-nav{display:grid;gap:5px}
+.side-nav a{display:flex;align-items:center;gap:11px;padding:11px 12px;border-radius:10px;color:#c7c9dc;font-size:13px;font-weight:650}
+.side-nav a:hover{background:#292442;color:#fff;box-shadow:none;transform:translateX(3px)}.side-nav a.active{background:linear-gradient(100deg,#6f54c8,#453574);color:#fff;box-shadow:0 7px 20px #9878ff24}
+.side-icon{width:22px;text-align:center;font-size:16px}.dash-main{min-width:0}.dash-top{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:18px}
+.dash-content{background:linear-gradient(145deg,#191c2e,#121522);border:1px solid var(--line);border-radius:18px;padding:24px}.dash-title{margin:0 0 7px;font-size:25px}.dash-desc{color:var(--muted);font-size:13px;margin:0 0 22px}
+.dash-section{max-width:850px}.dash-section .feature{padding:17px 0}.dash-section .grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.empty-overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:20px}.overview-tile{display:block;background:#101322;border:1px solid var(--line);border-radius:13px;padding:16px}.overview-tile strong{display:block;margin:8px 0 5px}.overview-tile small{color:var(--muted)}
+@media(max-width:820px){.dashboard-shell{grid-template-columns:1fr}.sidebar{position:static;min-height:0;padding:10px}.side-head,.side-label{display:none}.side-nav{display:flex;overflow-x:auto;gap:6px;padding:2px}.side-nav a{white-space:nowrap;flex:0 0 auto}.side-nav a:hover{transform:translateY(-2px)}.dash-content{padding:18px}.dash-top{align-items:flex-start;flex-wrap:wrap}}
+</style><main class=wrap><div class=dashboard-shell>
+<aside class=sidebar><div class=side-head><a class=brand href='/servers'>YAMI<span>.</span></a><div class=side-server>{{ guild.name }}</div></div><div class=side-label>QUẢN LÝ MÁY CHỦ</div><nav class=side-nav>{% for key,item in sections.items() %}<a href='{{ url_for("dashboard",guild_id=guild.id,section=key) }}' class='{% if section==key %}active{% endif %}'><span class=side-icon>{{ item[1] }}</span>{{ item[0] }}</a>{% endfor %}</nav></aside>
+<div class=dash-main><nav class=dash-top><a class=brand href='/servers'>YAMI<span>.</span></a><div class=profile-area><a href='/servers' class=muted>← Máy chủ</a><details class=profile-menu><summary><img class=profile-avatar src='{{ avatar_url }}' alt='Avatar'><span class=profile-name>{{ user.username }}</span><span class=profile-caret>▾</span></summary><div class=profile-dropdown><a href='/servers'>▦ Máy chủ của tôi</a><a href='/switch-account'>⇄ Đổi tài khoản</a><a class=logout href='/logout'>↪ Đăng xuất</a></div></details></div></nav>
+<section class=dash-content><div class=tag>SERVER CONTROL</div><h1 class=dash-title>{{ guild.name }} · {{ sections[section][0] }}</h1><p class=dash-desc>{{ sections[section][2] }}</p>{% if saved %}<div class=notice>Đã lưu mục {{ sections[section][0] }} thành công.</div>{% endif %}
+{% if section == "overview" %}<div class=panel><h2 style='margin-top:0'>Xin chào 👋</h2><p class=muted>Chọn một mục ở thanh bên trái để cấu hình riêng. Mỗi trang chỉ hiển thị những thiết lập thuộc chức năng đó.</p></div><div class=empty-overview>{% for key,item in sections.items() if key != "overview" %}<a class=overview-tile href='{{ url_for("dashboard",guild_id=guild.id,section=key) }}'><span>{{ item[1] }}</span><strong>{{ item[0] }}</strong><small>{{ item[2] }}</small></a>{% endfor %}</div>
+{% else %}<form method=post class=dash-section><input type=hidden name=csrf value='{{ csrf }}'><input type=hidden name=section value='{{ section }}'>
+{% if section in feature_groups %}<h2 style='margin-top:0'>Bật / tắt chức năng</h2>{% for key in feature_groups[section] %}{% set item=features.get(key) %}{% if item %}<div class=feature><div><strong>{{ item[0] }}</strong><p>{{ item[1] }}</p></div><label class=switch><input type=checkbox name='{{ key }}' {% if settings and settings[key] %}checked{% endif %}><span class=slider></span></label></div>{% endif %}{% endfor %}{% endif %}
+{% if section == "security" %}<h3>Kênh nhật ký và giới hạn bảo mật</h3><div class=grid><label class=field>Kênh nhật ký (ID)<input name=log_channel_id type=number min=1 value='{{ settings.log_channel_id if settings and settings.log_channel_id else "" }}'></label><label class=field>Số tin nhắn spam<input name=spam_limit type=number min=3 max=20 value='{{ settings.spam_limit if settings else 6 }}'></label><label class=field>Cửa sổ chống spam (giây)<input name=spam_window type=number min=2 max=30 value='{{ settings.spam_window if settings else 5 }}'></label><label class=field>Timeout spam (giây)<input name=spam_timeout type=number min=10 max=10080 value='{{ settings.spam_timeout if settings else 60 }}'></label><label class=field>Tỷ lệ chữ HOA (%)<input name=caps_percent type=number min=50 max=100 value='{{ settings.caps_percent if settings else 75 }}'></label></div>
+{% elif section == "community" %}<h3>Kênh chào mừng và role mặc định</h3><div class=grid><label class=field>Kênh chào mừng (ID)<input name=welcome_channel_id type=number min=1 value='{{ settings.welcome_channel_id if settings and settings.welcome_channel_id else "" }}'></label><label class=field>Role tự động (ID)<input name=auto_role_id type=number min=1 value='{{ settings.auto_role_id if settings and settings.auto_role_id else "" }}'></label></div>
+{% elif section == "engagement" %}<div class=notice>Ticket và Giveaway được bật/tắt riêng tại đây. Cấu hình role người thắng nằm trong mục Vai trò.</div>
+{% elif section == "events" %}<h3>Cấu hình Event</h3><div class=grid><label class=field>Role Event Winner (ID)<input name=event_winner_role_id type=number min=1 value='{{ settings.event_winner_role_id if settings and settings.event_winner_role_id else "" }}'></label><label class=field>Role Giveaway Winner (ID)<input name=giveaway_winner_role_id type=number min=1 value='{{ settings.giveaway_winner_role_id if settings and settings.giveaway_winner_role_id else "" }}'></label></div><p class=muted>Event không giới hạn người tham gia. Role Event Winner mặc định 7 ngày; Giveaway Winner 3 ngày.</p>
+{% elif section == "roles" %}<h3>Role tự động</h3><div class=grid><label class=field>Role tự động cho thành viên mới (ID)<input name=auto_role_id type=number min=1 value='{{ settings.auto_role_id if settings and settings.auto_role_id else "" }}'></label><label class=field>Role Event Winner (ID)<input name=event_winner_role_id type=number min=1 value='{{ settings.event_winner_role_id if settings and settings.event_winner_role_id else "" }}'></label><label class=field>Role Giveaway Winner (ID)<input name=giveaway_winner_role_id type=number min=1 value='{{ settings.giveaway_winner_role_id if settings and settings.giveaway_winner_role_id else "" }}'></label></div><p class=muted>Mỗi role có bộ đếm độc lập, không ảnh hưởng role khác.</p>
+{% elif section == "settings" %}<h3>Cấu hình kênh</h3><div class=grid><label class=field>Kênh chào mừng (ID)<input name=welcome_channel_id type=number min=1 value='{{ settings.welcome_channel_id if settings and settings.welcome_channel_id else "" }}'></label><label class=field>Kênh nhật ký (ID)<input name=log_channel_id type=number min=1 value='{{ settings.log_channel_id if settings and settings.log_channel_id else "" }}'></label><label class=field>Role tự động (ID)<input name=auto_role_id type=number min=1 value='{{ settings.auto_role_id if settings and settings.auto_role_id else "" }}'></label></div>{% endif %}
+<div style='text-align:right;margin-top:22px'><button class=btn type=submit>Lưu mục này</button></div></form>{% endif %}</section><div class=foot>Yami Management • Dashboard</div></div></div></main></html>"""
+
 
 _schema_ready = False
 
@@ -338,46 +393,44 @@ def dashboard(guild_id):
     guild = next((g for g in guilds if int(g["id"]) == guild_id and can_manage(g)), None)
     if not guild:
         abort(403)
+    section = request.args.get("section", "overview")
+    if request.method == "POST":
+        section = request.form.get("section", section)
+    if section not in DASHBOARD_SECTIONS:
+        abort(404)
     saved = False
     if request.method == "POST":
         if request.form.get("csrf") != session.get("csrf"):
             abort(400)
-        def optional_id(name):
-            raw = request.form.get(name, "").strip()
-            return int(raw) if raw else None
-        values = {
-            key: key in request.form for key in FEATURES
-        }
-        config = {
-            "welcome_channel_id": optional_id("welcome_channel_id"),
-            "log_channel_id": optional_id("log_channel_id"),
-            "auto_role_id": optional_id("auto_role_id"),
-            "spam_limit": max(3, min(20, int(request.form.get("spam_limit", 6)))),
-            "spam_window": max(2, min(30, int(request.form.get("spam_window", 5)))),
-            "spam_timeout": max(10, min(10080, int(request.form.get("spam_timeout", 60)))),
-            "caps_percent": max(50, min(100, int(request.form.get("caps_percent", 75))))
-        }
-        all_values = {**values, **config}
-        columns = ["guild_id", "guild_name", *all_values.keys()]
-        placeholders = ",".join(["%s"] * len(columns))
-        updates = ",".join([f"{key}=EXCLUDED.{key}" for key in all_values])
-        sql = (
-            f"INSERT INTO guild_settings ({','.join(columns)}) VALUES ({placeholders}) "
-            f"ON CONFLICT (guild_id) DO UPDATE SET guild_name=EXCLUDED.guild_name,"
-            f"{updates},updated_at=NOW()"
-        )
-        with db() as conn:
-            conn.execute(sql, [guild_id, guild["name"], *all_values.values()])
+        updates = {key: key in request.form for key in SECTION_FEATURES.get(section, [])}
+        for name in SECTION_FIELDS.get(section, []):
+            if name in request.form:
+                raw = request.form.get(name, "").strip()
+                updates[name] = int(raw) if raw else None
+        if section == "security":
+            updates.update({
+                "spam_limit": max(3, min(20, int(request.form.get("spam_limit", 6)))),
+                "spam_window": max(2, min(30, int(request.form.get("spam_window", 5)))),
+                "spam_timeout": max(10, min(10080, int(request.form.get("spam_timeout", 60)))),
+                "caps_percent": max(50, min(100, int(request.form.get("caps_percent", 75)))),
+            })
+        if updates:
+            columns = ["guild_id", "guild_name", *updates.keys()]
+            placeholders = ",".join(["%s"] * len(columns))
+            assignments = ",".join([f"{key}=EXCLUDED.{key}" for key in updates])
+            sql = (f"INSERT INTO guild_settings ({','.join(columns)}) VALUES ({placeholders}) "
+                   f"ON CONFLICT (guild_id) DO UPDATE SET guild_name=EXCLUDED.guild_name,{assignments},updated_at=NOW()")
+            with db() as conn:
+                conn.execute(sql, [guild_id, guild["name"], *updates.values()])
         saved = True
     session["csrf"] = secrets.token_urlsafe(32)
     with db() as conn:
-        settings = conn.execute(
-            "SELECT * FROM guild_settings WHERE guild_id=%s", (guild_id,)
-        ).fetchone()
+        settings = conn.execute("SELECT * FROM guild_settings WHERE guild_id=%s", (guild_id,)).fetchone()
     return render_template_string(
         DASHBOARD, guild=guild, settings=settings, features=FEATURES,
-        saved=saved, csrf=session["csrf"], user=session["user"],
-        avatar_url=avatar_url(session["user"])
+        sections=DASHBOARD_SECTIONS, feature_groups=SECTION_FEATURES,
+        section=section, saved=saved, csrf=session["csrf"],
+        user=session["user"], avatar_url=avatar_url(session["user"])
     )
 
 @app.get("/switch-account")

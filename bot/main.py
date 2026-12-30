@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     leveling_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     ticket_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    events_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    event_winner_role_id BIGINT,
+    giveaway_winner_role_id BIGINT,
     welcome_channel_id BIGINT,
     log_channel_id BIGINT,
     auto_role_id BIGINT,
@@ -74,6 +77,35 @@ CREATE TABLE IF NOT EXISTS giveaways (
     status TEXT NOT NULL DEFAULT 'active',
     winner_ids BIGINT[] NOT NULL DEFAULT '{}'
 );
+CREATE TABLE IF NOT EXISTS events (
+    id BIGSERIAL PRIMARY KEY,
+    guild_id BIGINT NOT NULL,
+    channel_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL UNIQUE,
+    host_id BIGINT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    participant_ids BIGINT[] NOT NULL DEFAULT '{}',
+    winner_ids BIGINT[] NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    closed_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS event_participants (
+    event_id BIGINT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL,
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY(event_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS timed_role_grants (
+    guild_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    role_id BIGINT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    source TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (guild_id, user_id, role_id)
+);
 CREATE TABLE IF NOT EXISTS member_xp (
     guild_id BIGINT NOT NULL,
     user_id BIGINT NOT NULL,
@@ -97,6 +129,9 @@ async def ensure_schema():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS spam_timeout INTEGER NOT NULL DEFAULT 60",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS caps_percent INTEGER NOT NULL DEFAULT 75",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS events_enabled BOOLEAN NOT NULL DEFAULT TRUE",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS event_winner_role_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS giveaway_winner_role_id BIGINT",
         ]
         for statement in migrations:
             await conn.execute(statement)
@@ -129,6 +164,13 @@ async def on_ready():
     print(f"Database: {'connected' if bot.db else 'not configured'}")
     if not giveaway_scheduler.is_running():
         giveaway_scheduler.start()
+    if not role_expiry_scheduler.is_running():
+        role_expiry_scheduler.start()
+    # Re-register persistent buttons after every restart.
+    if bot.db:
+        rows = await bot.db.fetch("SELECT id FROM events WHERE status='open'")
+        for row in rows:
+            bot.add_view(EventView(row["id"]))
 
 @bot.event
 async def on_message(message):
@@ -443,6 +485,12 @@ async def finish_giveaway(row, *, reroll=False):
         winner_ids, row["message_id"]
     )
     if winners:
+        guild = channel.guild
+        role = await find_configured_role(guild, "giveaway_winner_role_id", "🎁 — GIVEAWAY WINNER")
+        if role:
+            for member in winners:
+                try: await grant_timed_role(member, role, 3, "giveaway_winner")
+                except (discord.Forbidden, discord.HTTPException, ValueError): pass
         await channel.send(
             f"🎉 **Giveaway kết thúc!** Phần thưởng: **{row['prize']}**\n"
             f"Chúc mừng: " + ", ".join(member.mention for member in winners)
@@ -539,6 +587,276 @@ async def giveaway_reroll(ctx, message_id: int):
     if not winners:
         return await ctx.reply("Không còn người tham gia hợp lệ để quay lại.")
     await ctx.reply("Đã quay lại giveaway.")
+
+
+
+# ── EVENTS + INDEPENDENT TIMED ROLES ──────────────────────────────────────
+async def grant_timed_role(member, role, days, source):
+    """Grant/refresh only this role's timer; other role timers are untouched."""
+    if not role or role.is_default() or role.managed:
+        raise ValueError("Role không hợp lệ hoặc do Discord quản lý.")
+    if role >= member.guild.me.top_role:
+        raise ValueError("Role Yami phải nằm cao hơn role cần cấp.")
+    await member.add_roles(role, reason=f"Yami: {source} ({days} ngày)")
+    await bot.db.execute(
+        """INSERT INTO timed_role_grants(guild_id,user_id,role_id,expires_at,source)
+           VALUES($1,$2,$3,NOW()+($4 * INTERVAL '1 day'),$5)
+           ON CONFLICT(guild_id,user_id,role_id) DO UPDATE SET
+           expires_at=NOW()+($4 * INTERVAL '1 day'),source=EXCLUDED.source,updated_at=NOW()""",
+        member.guild.id, member.id, role.id, days, source
+    )
+
+async def find_configured_role(guild, setting_key, default_name):
+    settings = await settings_for(guild.id)
+    role_id = settings[setting_key] if settings and setting_key in settings else None
+    role = guild.get_role(role_id) if role_id else None
+    return role or discord.utils.get(guild.roles, name=default_name)
+
+async def close_event(event_id, guild, actor):
+    row = await bot.db.fetchrow("SELECT * FROM events WHERE id=$1 AND guild_id=$2", event_id, guild.id)
+    if not row or row["status"] != "open":
+        return False, "Event không tồn tại hoặc đã đóng."
+    host = guild.get_member(row["host_id"])
+    if host is None:
+        try:
+            host = await guild.fetch_member(row["host_id"])
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            host = None
+    allowed = actor.id == row["host_id"] or actor.guild_permissions.manage_guild
+    if not allowed and host and actor.top_role > host.top_role:
+        allowed = True
+    if not allowed:
+        return False, "Chỉ người tạo Event hoặc người có cấp role cao hơn người tạo mới được đóng đăng ký."
+    async with bot.db.acquire() as conn:
+        async with conn.transaction():
+            locked = await conn.fetchrow("SELECT status FROM events WHERE id=$1 FOR UPDATE", event_id)
+            if not locked or locked["status"] != "open":
+                return False, "Event đã được đóng trước đó."
+            ids = [r["user_id"] for r in await conn.fetch(
+                "SELECT user_id FROM event_participants WHERE event_id=$1 ORDER BY joined_at,user_id", event_id
+            )]
+            updated = await conn.fetchrow(
+                "UPDATE events SET status='closed',closed_at=NOW(),participant_ids=$2 WHERE id=$1 RETURNING *",
+                event_id, ids
+            )
+    channel = guild.get_channel(row["channel_id"])
+    if channel:
+        try:
+            msg = await channel.fetch_message(row["message_id"])
+            await msg.edit(view=EventView(event_id, closed=True))
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            pass
+        ids = list(updated["participant_ids"] or [])
+        header = f"📋 **DANH SÁCH THAM GIA CUỐI CÙNG — EVENT #{event_id}**\nTổng người tham gia: **{len(ids)}**\n"
+        if not ids:
+            await channel.send(header + "Chưa có người tham gia.")
+        else:
+            # Keep each Discord message below the 2000-character limit.
+            chunks, current = [], header
+            for index, uid in enumerate(ids, 1):
+                line = f"{index}. <@{uid}> (`{uid}`)\n"
+                if len(current) + len(line) > 1850:
+                    chunks.append(current)
+                    current = f"**Danh sách tiếp theo — Event #{event_id}**\n"
+                current += line
+            chunks.append(current)
+            for chunk in chunks:
+                await channel.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+    return True, f"Đã đóng đăng ký Event #{event_id}; danh sách gồm {len(updated['participant_ids'] or [])} người đã được chốt."
+
+class EventView(discord.ui.View):
+    def __init__(self, event_id, closed=False):
+        super().__init__(timeout=None)
+        self.event_id = int(event_id)
+        join = discord.ui.Button(label="THAM GIA", style=discord.ButtonStyle.success,
+                                 custom_id=f"yami:event:join:{self.event_id}", disabled=closed)
+        close = discord.ui.Button(label="ĐÓNG ĐĂNG KÝ", style=discord.ButtonStyle.danger,
+                                  custom_id=f"yami:event:close:{self.event_id}", disabled=closed)
+        join.callback = self.join_callback
+        close.callback = self.close_callback
+        self.add_item(join)
+        self.add_item(close)
+
+    async def join_callback(self, interaction):
+        async with bot.db.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow("SELECT status FROM events WHERE id=$1 AND guild_id=$2 FOR UPDATE", self.event_id, interaction.guild_id)
+                if not row or row["status"] != "open":
+                    return await interaction.response.send_message("Event đã đóng đăng ký.", ephemeral=True)
+                existing = await conn.fetchrow(
+                    "DELETE FROM event_participants WHERE event_id=$1 AND user_id=$2 RETURNING user_id",
+                    self.event_id, interaction.user.id
+                )
+                if existing:
+                    count = await conn.fetchval("SELECT COUNT(*) FROM event_participants WHERE event_id=$1", self.event_id)
+                    await interaction.response.send_message("Bạn đã rời Event.", ephemeral=True)
+                else:
+                    await conn.execute("INSERT INTO event_participants(event_id,user_id) VALUES($1,$2)", self.event_id, interaction.user.id)
+                    count = await conn.fetchval("SELECT COUNT(*) FROM event_participants WHERE event_id=$1", self.event_id)
+                    await interaction.response.send_message(f"Đã ghi nhận tham gia! Hiện có **{count}** người.", ephemeral=True)
+
+    async def close_callback(self, interaction):
+        ok, message = await close_event(self.event_id, interaction.guild, interaction.user)
+        await interaction.response.send_message(message, ephemeral=True)
+
+@bot.command(name="event")
+@commands.guild_only()
+async def event_command(ctx, action: str = "help", *, details: str = ""):
+    settings = await settings_for(ctx.guild.id)
+    if not settings or not settings["events_enabled"]:
+        return await ctx.reply("Hệ thống Event đang tắt hoặc chưa được bật trong Dashboard Yami.")
+    action = action.lower()
+    if action in ("help", "huongdan"):
+        return await ctx.reply(
+            "**Lệnh Event Yami**\n"
+            "`.event create Tên Event | Mô tả` — tạo Event không giới hạn người tham gia.\n"
+            "`.event close ID` — đóng đăng ký (người tạo hoặc cấp role cao hơn).\n"
+            "`.event winner ID @người_thắng` — chọn một hoặc nhiều người thắng.\n"
+            "`.event cancel ID` — hủy Event (Manage Server).\n"
+            "`.yamirole event ROLE_ID` / `.yamirole giveaway ROLE_ID` — đặt role thắng.\n"
+            "`.rolegrant @thành_viên @role SỐ_NGÀY` — cấp role có hạn riêng."
+        )
+    if action == "create":
+        if not ctx.author.guild_permissions.manage_guild:
+            return await ctx.reply("Bạn cần quyền Manage Server để tạo Event.")
+        parts = details.split("|", 1)
+        title = parts[0].strip()
+        description = parts[1].strip() if len(parts) > 1 else ""
+        if not title or len(title) > 180 or len(description) > 1200:
+            return await ctx.reply("Tên Event tối đa 180 ký tự; mô tả tối đa 1.200 ký tự. Dùng `.event create Tên | Mô tả`.")
+        embed = discord.Embed(title=f"🎉 {title}", description=(description or "Hãy nhấn nút bên dưới để tham gia!") +
+                              "\n\n**Không giới hạn số lượng người tham gia.**", color=discord.Color.blurple())
+        embed.add_field(name="Người tổ chức", value=ctx.author.mention)
+        embed.add_field(name="Trạng thái", value="🟢 Đang mở đăng ký")
+        embed.set_footer(text="Yami Events • Nhấn THAM GIA để đăng ký hoặc nhấn lại để rời Event")
+        msg = await ctx.send(embed=embed)
+        row = await bot.db.fetchrow(
+            "INSERT INTO events(guild_id,channel_id,message_id,host_id,title,description) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+            ctx.guild.id, ctx.channel.id, msg.id, ctx.author.id, title, description
+        )
+        await msg.edit(view=EventView(row["id"]))
+        return await ctx.reply(f"Đã tạo Event **#{row['id']}**. Không giới hạn người tham gia.", delete_after=12)
+    if action == "close":
+        try: event_id = int(details.strip())
+        except ValueError: return await ctx.reply("Dùng `.event close ID`.")
+        ok, message = await close_event(event_id, ctx.guild, ctx.author)
+        return await ctx.reply(message)
+    if action == "winner":
+        bits = details.split(maxsplit=1)
+        if len(bits) < 2 or not bits[0].isdigit():
+            return await ctx.reply("Dùng `.event winner ID @người_thắng`.")
+        event_id = int(bits[0])
+        row = await bot.db.fetchrow("SELECT * FROM events WHERE id=$1 AND guild_id=$2 AND status='closed'", event_id, ctx.guild.id)
+        if not row:
+            return await ctx.reply("Không tìm thấy Event đã chốt danh sách.")
+        if ctx.author.id != row["host_id"] and not ctx.author.guild_permissions.manage_guild:
+            host = ctx.guild.get_member(row["host_id"])
+            if not host or ctx.author.top_role <= host.top_role:
+                return await ctx.reply("Bạn không có quyền chọn người thắng Event này.")
+        members = list(dict.fromkeys(ctx.message.mentions))
+        ids = {r["user_id"] for r in await bot.db.fetch("SELECT user_id FROM event_participants WHERE event_id=$1", event_id)}
+        winners = [m for m in members if m.id in ids and not m.bot]
+        if not winners:
+            return await ctx.reply("Hãy tag ít nhất một người có trong danh sách tham gia đã chốt.")
+        role = await find_configured_role(ctx.guild, "event_winner_role_id", "🏆 — EVENT WINNER")
+        if not role:
+            return await ctx.reply("Chưa tìm thấy role `🏆 — EVENT WINNER`. Hãy tạo role này và đặt role Yami cao hơn nó.")
+        granted, failed = [], []
+        for member in winners:
+            try:
+                await grant_timed_role(member, role, 7, "event_winner")
+                granted.append(member.mention)
+            except (discord.Forbidden, discord.HTTPException, ValueError):
+                failed.append(member.mention)
+        await bot.db.execute("UPDATE events SET winner_ids=$1 WHERE id=$2", [m.id for m in winners], event_id)
+        result = f"🏆 **Event #{event_id} — Người thắng:** {', '.join(granted) if granted else 'Không cấp được role.'}\nRole `{role.name}` có hạn **7 ngày**."
+        if failed: result += "\nKhông cấp được role cho: " + ", ".join(failed)
+        return await ctx.send(result)
+    if action == "cancel":
+        if not ctx.author.guild_permissions.manage_guild:
+            return await ctx.reply("Bạn cần quyền Manage Server để hủy Event.")
+        try: event_id = int(details.strip())
+        except ValueError: return await ctx.reply("Dùng `.event cancel ID`.")
+        row = await bot.db.fetchrow("UPDATE events SET status='cancelled' WHERE id=$1 AND guild_id=$2 AND status='open' RETURNING *", event_id, ctx.guild.id)
+        if not row: return await ctx.reply("Không tìm thấy Event đang mở.")
+        channel = ctx.guild.get_channel(row["channel_id"])
+        if channel:
+            try:
+                msg = await channel.fetch_message(row["message_id"])
+                await msg.edit(view=EventView(event_id, closed=True))
+            except discord.HTTPException: pass
+        return await ctx.reply(f"Đã hủy Event #{event_id}.")
+    await ctx.reply("Không nhận diện được thao tác. Dùng `.event help`.")
+
+@bot.command(name="yamirole")
+@commands.has_permissions(manage_guild=True)
+async def yami_role_config(ctx, role_type: str, role_id: int):
+    role = ctx.guild.get_role(role_id)
+    if not role:
+        return await ctx.reply("Không tìm thấy role trong server.")
+    if role >= ctx.guild.me.top_role or role.managed or role.is_default():
+        return await ctx.reply("Role Yami phải cao hơn role cần cấp; không dùng @everyone hoặc role do tích hợp quản lý.")
+    key = {"event": "event_winner_role_id", "giveaway": "giveaway_winner_role_id"}.get(role_type.lower())
+    if not key:
+        return await ctx.reply("Dùng `.yamirole event ROLE_ID` hoặc `.yamirole giveaway ROLE_ID`.")
+    await bot.db.execute(
+        f"INSERT INTO guild_settings(guild_id,guild_name,{key}) VALUES($1,$2,$3) "
+        f"ON CONFLICT(guild_id) DO UPDATE SET {key}=EXCLUDED.{key},updated_at=NOW()",
+        ctx.guild.id, ctx.guild.name, role.id
+    )
+    await ctx.reply(f"Đã đặt role {role.mention} cho {role_type.lower()}.")
+
+@bot.command(name="rolegrant")
+@commands.has_permissions(manage_guild=True)
+async def role_grant_command(ctx, member: discord.Member, role: discord.Role, days: int):
+    if not 1 <= days <= 3650:
+        return await ctx.reply("Thời hạn role phải từ 1 đến 3.650 ngày.")
+    try:
+        await grant_timed_role(member, role, days, "manual")
+    except (discord.Forbidden, discord.HTTPException, ValueError) as exc:
+        return await ctx.reply(f"Không thể cấp role: {exc}")
+    await ctx.reply(f"Đã cấp {role.mention} cho {member.mention} trong **{days} ngày**. Timer của role khác không bị ảnh hưởng.")
+
+@tasks.loop(seconds=30)
+async def role_expiry_scheduler():
+    if not bot.db: return
+    rows = await bot.db.fetch("SELECT * FROM timed_role_grants WHERE expires_at <= NOW() ORDER BY expires_at LIMIT 100")
+    for row in rows:
+        guild = bot.get_guild(row["guild_id"])
+        if guild is None:
+            continue
+        if guild:
+            member = guild.get_member(row["user_id"])
+            if member is None:
+                try: member = await guild.fetch_member(row["user_id"])
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException): member = None
+            role = guild.get_role(row["role_id"])
+            if member and role:
+                try: await member.remove_roles(role, reason="Yami: role hết hạn")
+                except (discord.Forbidden, discord.HTTPException): continue
+        await bot.db.execute(
+            "DELETE FROM timed_role_grants WHERE guild_id=$1 AND user_id=$2 AND role_id=$3 AND expires_at=$4",
+            row["guild_id"], row["user_id"], row["role_id"], row["expires_at"]
+        )
+
+@role_expiry_scheduler.before_loop
+async def before_role_expiry_scheduler():
+    await bot.wait_until_ready()
+
+@bot.event
+async def on_member_update(before, after):
+    # Booster is permanent while boosting; it is never placed in the timed-role table.
+    if before.premium_since == after.premium_since:
+        return
+    role = discord.utils.get(after.guild.roles, name="💎 — BOOSTER") or discord.utils.get(after.guild.roles, name="BOOSTER")
+    if not role or role >= after.guild.me.top_role:
+        return
+    if after.premium_since is not None:
+        try: await after.add_roles(role, reason="Yami: thành viên bắt đầu boost server")
+        except (discord.Forbidden, discord.HTTPException): pass
+    else:
+        try: await after.remove_roles(role, reason="Yami: thành viên kết thúc boost server")
+        except (discord.Forbidden, discord.HTTPException): pass
 
 
 @bot.command()

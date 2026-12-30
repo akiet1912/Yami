@@ -4,8 +4,10 @@ Bản mở rộng dựa trên ZIP bạn gửi. Giữ kiến trúc bot Discord + 
 
 ## Tính năng đã triển khai
 - OAuth2 Discord, chọn server mà tài khoản có quyền Manage Server.
+- Dashboard có thanh bên trái, mỗi nhóm chức năng mở thành trang riêng: Tổng quan, Bảo mật, Cộng đồng, Tương tác, Sự kiện, Vai trò và Cài đặt.
 - Dashboard bật/tắt: Welcome, Logging, Anti-Spam, Anti-Link, Anti-Caps, Auto Role, Leveling, Ticket.
-- Dashboard cấu hình ID kênh chào mừng, kênh log, role tự động, ngưỡng spam, thời gian timeout và tỷ lệ chữ hoa.
+- Mỗi trang chỉ hiển thị thiết lập liên quan; lưu từng trang không ghi đè cấu hình ở trang khác.
+- Dashboard cấu hình ID kênh chào mừng, kênh log, role tự động, role Event/Giveaway Winner, ngưỡng spam, thời gian timeout và tỷ lệ chữ hoa.
 - Bot: `.help`, `.ping`, `.clear`, `.kick`, `.ban`, `.timeout`, `.warn`, `.warnings`, `.rank`, `.ticket`, `.close`.
 - Logging: thành viên vào/rời, tin nhắn sửa/xóa và hành động kiểm duyệt.
 - PostgreSQL schema tự tạo và có migration `ADD COLUMN IF NOT EXISTS` cho database starter cũ.
@@ -55,3 +57,20 @@ Bật mục **Giveaway** trong Dashboard để cho phép tạo giveaway trên se
 - `.gwreroll <message_id>` — quay lại người thắng từ những người tham gia còn lại.
 
 Người tham gia nhấn reaction 🎉 dưới bài giveaway. Thời gian hỗ trợ dạng `10m`, `2h`, `1d` (tối đa 30 ngày); số người thắng từ 1 đến 20. Các lệnh quản lý giveaway yêu cầu quyền **Manage Server**. Bot tự kiểm tra và kết thúc giveaway định kỳ, dữ liệu được lưu trong PostgreSQL để tiếp tục sau khi bot khởi động lại.
+
+
+## Event và role có thời hạn
+
+Bật **Hệ thống Event** trong Dashboard. Quản trị viên dùng:
+
+- `.event create Tên Event | Mô tả` — đăng Event có nút THAM GIA và ĐÓNG ĐĂNG KÝ; không giới hạn số người.
+- Thành viên nhấn THAM GIA để vào danh sách; nhấn lại để rời khi Event còn mở.
+- Người tạo hoặc người có cấp role cao hơn người tạo (quản trị viên có Manage Server cũng được) có thể đóng đăng ký bằng nút hoặc `.event close ID`.
+- Khi đóng, bot khóa nút và gửi danh sách cuối cùng. Dữ liệu tham gia được lưu PostgreSQL.
+- `.event winner ID @thành_viên ...` — chọn một hoặc nhiều người đã tham gia; bot cấp role `🏆 — EVENT WINNER` trong 7 ngày.
+- `.yamirole event ROLE_ID` — cấu hình role Event winner nếu tên role khác mặc định.
+- Giveaway winner được cấp `🎁 — GIVEAWAY WINNER` trong 3 ngày nếu role tồn tại; có thể cấu hình bằng `.yamirole giveaway ROLE_ID`.
+- `.rolegrant @thành_viên @role SỐ_NGÀY` — cấp một role tùy chỉnh (ví dụ VIP) với timer độc lập. Cấp lại cùng role sẽ làm mới hạn của role đó, không ảnh hưởng role khác.
+- Role `💎 — BOOSTER` (hoặc `BOOSTER`) được tự cấp khi thành viên bắt đầu boost và gỡ khi boost kết thúc; role này không dùng timer.
+
+Yami cần quyền **Manage Roles**, và role Yami phải nằm cao hơn mọi role mà bot cần cấp/gỡ. Các role mặc định cần tạo trong Discord trước khi dùng. Sao lưu PostgreSQL trước khi deploy bản cập nhật.

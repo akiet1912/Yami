@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS guild_settings (
  ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.',
  ticket_panel_title TEXT NOT NULL DEFAULT 'Support',
  ticket_panel_description TEXT NOT NULL DEFAULT 'Nếu bạn cần yêu cầu role hoặc hỗ trợ chung, hãy mở ticket để liên hệ đội ngũ hỗ trợ.',
- ticket_button_label TEXT NOT NULL DEFAULT 'Inquire',
+ ticket_button_label TEXT NOT NULL DEFAULT 'Ticket',
  ticket_button_emoji TEXT NOT NULL DEFAULT '📩',
  ticket_panel_color TEXT NOT NULL DEFAULT '#B026FF',
  giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -154,7 +154,8 @@ def init_db():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.'",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_title TEXT NOT NULL DEFAULT 'Support'",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_description TEXT NOT NULL DEFAULT 'Nếu bạn cần yêu cầu role hoặc hỗ trợ chung, hãy mở ticket để liên hệ đội ngũ hỗ trợ.'",
-            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_button_label TEXT NOT NULL DEFAULT 'Inquire'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_button_label TEXT NOT NULL DEFAULT 'Ticket'",
+            "UPDATE guild_settings SET ticket_button_label = 'Ticket' WHERE ticket_button_label = 'Inquire'",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_button_emoji TEXT NOT NULL DEFAULT '📩'",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_color TEXT NOT NULL DEFAULT '#B026FF'",
             "CREATE TABLE IF NOT EXISTS oauth_sessions (session_id TEXT PRIMARY KEY, user_id BIGINT, access_token TEXT NOT NULL, refresh_token TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
@@ -303,7 +304,7 @@ DASHBOARD = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewp
 <label class=field>Role hỗ trợ (ID)<input name=ticket_support_role_id type=number min=1 value='{{ settings.ticket_support_role_id if settings and settings.ticket_support_role_id else "" }}'></label>
 <label class=field>Số ticket mở tối đa / người<input name=ticket_max_open type=number min=1 max=10 value='{{ settings.ticket_max_open if settings else 1 }}'></label>
 <label class=field>Tiền tố tên kênh ticket<input name=ticket_name_prefix maxlength=20 value='{{ settings.ticket_name_prefix if settings and settings.ticket_name_prefix else "ticket" }}'></label></div>
-<h3>Nội dung bảng hiển thị</h3><div class=grid><label class=field>Tiêu đề<input name=ticket_panel_title maxlength=100 value='{{ settings.ticket_panel_title if settings and settings.ticket_panel_title else "Support" }}'></label><label class=field>Tên nút<input name=ticket_button_label maxlength=40 value='{{ settings.ticket_button_label if settings and settings.ticket_button_label else "Inquire" }}'></label><label class=field>Emoji nút<input name=ticket_button_emoji maxlength=16 value='{{ settings.ticket_button_emoji if settings and settings.ticket_button_emoji else "📩" }}'></label><label class=field>Màu khung (HEX)<input name=ticket_panel_color maxlength=7 placeholder='#B026FF' value='{{ settings.ticket_panel_color if settings and settings.ticket_panel_color else "#B026FF" }}'></label></div>
+<h3>Nội dung bảng hiển thị</h3><div class=grid><label class=field>Tiêu đề<input name=ticket_panel_title maxlength=100 value='{{ settings.ticket_panel_title if settings and settings.ticket_panel_title else "Support" }}'></label><label class=field>Tên nút<input name=ticket_button_label maxlength=40 value='{{ settings.ticket_button_label if settings and settings.ticket_button_label else "Ticket" }}'></label><label class=field>Emoji nút<input name=ticket_button_emoji maxlength=16 value='{{ settings.ticket_button_emoji if settings and settings.ticket_button_emoji else "📩" }}'></label><label class=field>Màu khung (HEX)<input name=ticket_panel_color maxlength=7 placeholder='#B026FF' value='{{ settings.ticket_panel_color if settings and settings.ticket_panel_color else "#B026FF" }}'></label></div>
 <label class=field>Mô tả bảng<textarea name=ticket_panel_description rows=5 maxlength=3500>{{ settings.ticket_panel_description if settings and settings.ticket_panel_description else "Nếu bạn cần yêu cầu role hoặc hỗ trợ chung, hãy mở ticket để liên hệ đội ngũ hỗ trợ!\n\n• Yêu cầu role\n• Khôi phục vật phẩm\n• Câu hỏi / hỗ trợ chung\n\nVui lòng cung cấp đầy đủ thông tin khi mở ticket." }}</textarea></label>
 <label class=field>Lời chào bên trong ticket<textarea name=ticket_greeting rows=3 maxlength=1500>{{ settings.ticket_greeting if settings and settings.ticket_greeting else "Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất." }}</textarea></label>
 <div class=notice>Quy trình: Lưu thiết lập → dùng <b>.ticketpanel</b> trong Discord để đăng bảng. Thành viên bấm nút trên bảng để mở ticket, không cần gõ lệnh.</div>

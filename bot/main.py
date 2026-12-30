@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.',
     ticket_panel_title TEXT NOT NULL DEFAULT 'Support',
     ticket_panel_description TEXT NOT NULL DEFAULT 'Nếu bạn cần yêu cầu role hoặc hỗ trợ chung, hãy mở ticket để liên hệ đội ngũ hỗ trợ.',
-    ticket_button_label TEXT NOT NULL DEFAULT 'Inquire',
+    ticket_button_label TEXT NOT NULL DEFAULT 'Ticket',
     ticket_button_emoji TEXT NOT NULL DEFAULT '📩',
     ticket_panel_color TEXT NOT NULL DEFAULT '#B026FF',
     giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -155,7 +155,8 @@ async def ensure_schema():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.'",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_title TEXT NOT NULL DEFAULT 'Support'",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_description TEXT NOT NULL DEFAULT 'Nếu bạn cần yêu cầu role hoặc hỗ trợ chung, hãy mở ticket để liên hệ đội ngũ hỗ trợ.'",
-            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_button_label TEXT NOT NULL DEFAULT 'Inquire'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_button_label TEXT NOT NULL DEFAULT 'Ticket'",
+            "UPDATE guild_settings SET ticket_button_label = 'Ticket' WHERE ticket_button_label = 'Inquire'",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_button_emoji TEXT NOT NULL DEFAULT '📩'",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_color TEXT NOT NULL DEFAULT '#B026FF'",
         ]
@@ -923,7 +924,7 @@ class TicketPanelView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="Inquire", emoji="📩", style=discord.ButtonStyle.primary, custom_id="yami:ticket:create")
+    @discord.ui.button(label="Ticket", emoji="📩", style=discord.ButtonStyle.primary, custom_id="yami:ticket:create")
     async def open_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
         try:
             channel = await create_ticket_channel(interaction.guild, interaction.user)
@@ -952,7 +953,7 @@ async def ticketpanel(ctx):
     except ValueError:
         color = discord.Color.purple()
     embed = discord.Embed(title=title, description=description, color=color)
-    label = settings.get("ticket_button_label") or "Inquire"
+    label = settings.get("ticket_button_label") or "Ticket"
     emoji = settings.get("ticket_button_emoji") or "📩"
     view = discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label=label[:80], emoji=emoji[:32], style=discord.ButtonStyle.primary, custom_id="yami:ticket:create"))

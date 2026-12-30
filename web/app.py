@@ -48,7 +48,8 @@ DASHBOARD_SECTIONS = {
     "overview": ("Tổng quan", "▦", "Tổng quan cấu hình máy chủ"),
     "security": ("Bảo mật", "🛡️", "Anti-Spam, Anti-Link, Anti-Caps và nhật ký"),
     "community": ("Cộng đồng", "👥", "Chào mừng, role tự động và cấp độ"),
-    "engagement": ("Tương tác", "🎫", "Ticket và Giveaway"),
+    "engagement": ("Tương tác", "🎁", "Giveaway"),
+    "ticket": ("Hệ thống Ticket", "🎫", "Kênh tạo ticket, phân quyền, giới hạn và nội dung hỗ trợ"),
     "events": ("Sự kiện", "🏆", "Event và role người chiến thắng"),
     "roles": ("Vai trò", "♛", "Cấu hình role được bot tự động cấp"),
     "settings": ("Cài đặt", "⚙️", "Thiết lập kênh và ngưỡng hoạt động"),
@@ -56,7 +57,8 @@ DASHBOARD_SECTIONS = {
 SECTION_FEATURES = {
     "security": ["logging_enabled", "anti_spam_enabled", "anti_link_enabled", "anti_caps_enabled"],
     "community": ["welcome_enabled", "auto_role_enabled", "leveling_enabled"],
-    "engagement": ["ticket_enabled", "giveaway_enabled"],
+    "engagement": ["giveaway_enabled"],
+    "ticket": ["ticket_enabled"],
     "events": ["events_enabled"],
 }
 SECTION_FIELDS = {
@@ -65,6 +67,7 @@ SECTION_FIELDS = {
     "events": ["event_winner_role_id", "giveaway_winner_role_id"],
     "roles": ["auto_role_id", "event_winner_role_id", "giveaway_winner_role_id"],
     "settings": ["welcome_channel_id", "log_channel_id", "auto_role_id"],
+    "ticket": ["ticket_panel_channel_id", "ticket_category_id", "ticket_log_channel_id", "ticket_support_role_id", "ticket_max_open", "ticket_name_prefix", "ticket_greeting"],
 }
 
 SCHEMA = """
@@ -75,6 +78,13 @@ CREATE TABLE IF NOT EXISTS guild_settings (
  anti_spam_enabled BOOLEAN NOT NULL DEFAULT FALSE,
  leveling_enabled BOOLEAN NOT NULL DEFAULT FALSE,
  ticket_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+ ticket_panel_channel_id BIGINT,
+ ticket_category_id BIGINT,
+ ticket_log_channel_id BIGINT,
+ ticket_support_role_id BIGINT,
+ ticket_max_open INTEGER NOT NULL DEFAULT 1,
+ ticket_name_prefix TEXT NOT NULL DEFAULT 'ticket',
+ ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.',
  giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE,
  events_enabled BOOLEAN NOT NULL DEFAULT TRUE,
  event_winner_role_id BIGINT,
@@ -130,6 +140,13 @@ def init_db():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS events_enabled BOOLEAN NOT NULL DEFAULT TRUE",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS event_winner_role_id BIGINT",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS giveaway_winner_role_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_channel_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_category_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_log_channel_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_support_role_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_max_open INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_name_prefix TEXT NOT NULL DEFAULT 'ticket'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.'",
             "CREATE TABLE IF NOT EXISTS oauth_sessions (session_id TEXT PRIMARY KEY, user_id BIGINT, access_token TEXT NOT NULL, refresh_token TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
             "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS user_id BIGINT",
             "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS access_token TEXT",
@@ -217,7 +234,7 @@ def can_manage(guild):
 
 STYLE = """
 :root{color-scheme:dark;--bg:#0b0d17;--panel:#151827;--line:#2a2e46;--muted:#a4a9c1;--text:#f5f5ff;--purple:#9878ff;--green:#55d6a0}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 12% 0%,#252044 0,transparent 40%),var(--bg);color:var(--text);font:15px Inter,system-ui,Arial}.wrap{max-width:1100px;margin:auto;padding:26px}a{color:inherit;text-decoration:none}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:32px}.brand{font-weight:900;font-size:22px;letter-spacing:2px}.brand span{color:var(--purple)}.muted{color:var(--muted)}.hero{padding:28px 0}.hero h1{font-size:clamp(32px,5vw,48px);margin:8px 0}.tag{font-size:11px;letter-spacing:2px;color:#c9bbff;font-weight:800}.panel{background:linear-gradient(145deg,#191c2e,#121522);border:1px solid var(--line);border-radius:17px;padding:22px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}.btn{display:inline-block;background:var(--purple);padding:11px 16px;border-radius:10px;color:white;font-weight:700;border:0;cursor:pointer}.btn.secondary{background:#2a2e46}.server{display:flex;align-items:center;gap:14px}.avatar{width:48px;height:48px;border-radius:14px;background:#30294d;display:grid;place-items:center;font-size:20px}.feature{display:grid;grid-template-columns:1fr auto;gap:16px;padding:16px 0;border-bottom:1px solid var(--line);align-items:center}.feature:last-child{border:0}.feature p{margin:5px 0 0;color:var(--muted);font-size:13px}.switch{width:48px;height:27px;position:relative}.switch input{display:none}.slider{position:absolute;inset:0;border-radius:20px;background:#41445a;cursor:pointer}.slider:before{content:'';position:absolute;width:19px;height:19px;left:4px;top:4px;background:white;border-radius:50%;transition:.2s}.switch input:checked+.slider{background:#8061ec}.switch input:checked+.slider:before{transform:translateX(21px)}.field{display:grid;gap:7px;margin:14px 0}.field input{width:100%;background:#0d1020;border:1px solid var(--line);border-radius:9px;padding:11px;color:var(--text)}.notice{background:#25213d;padding:12px 15px;border-radius:10px;margin:12px 0;color:#ddd3ff}.foot{text-align:center;color:var(--muted);font-size:12px;margin:28px 0}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 12% 0%,#252044 0,transparent 40%),var(--bg);color:var(--text);font:15px Inter,system-ui,Arial}.wrap{max-width:1100px;margin:auto;padding:26px}a{color:inherit;text-decoration:none}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:32px}.brand{font-weight:900;font-size:22px;letter-spacing:2px}.brand span{color:var(--purple)}.muted{color:var(--muted)}.hero{padding:28px 0}.hero h1{font-size:clamp(32px,5vw,48px);margin:8px 0}.tag{font-size:11px;letter-spacing:2px;color:#c9bbff;font-weight:800}.panel{background:linear-gradient(145deg,#191c2e,#121522);border:1px solid var(--line);border-radius:17px;padding:22px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}.btn{display:inline-block;background:var(--purple);padding:11px 16px;border-radius:10px;color:white;font-weight:700;border:0;cursor:pointer}.btn.secondary{background:#2a2e46}.server{display:flex;align-items:center;gap:14px}.avatar{width:48px;height:48px;border-radius:14px;background:#30294d;display:grid;place-items:center;font-size:20px}.feature{display:grid;grid-template-columns:1fr auto;gap:16px;padding:16px 0;border-bottom:1px solid var(--line);align-items:center}.feature:last-child{border:0}.feature p{margin:5px 0 0;color:var(--muted);font-size:13px}.switch{width:48px;height:27px;position:relative}.switch input{display:none}.slider{position:absolute;inset:0;border-radius:20px;background:#41445a;cursor:pointer}.slider:before{content:'';position:absolute;width:19px;height:19px;left:4px;top:4px;background:white;border-radius:50%;transition:.2s}.switch input:checked+.slider{background:#8061ec}.switch input:checked+.slider:before{transform:translateX(21px)}.field{display:grid;gap:7px;margin:14px 0}.field input,.field textarea{width:100%;background:#0d1020;border:1px solid var(--line);border-radius:9px;padding:11px;color:var(--text);font:inherit}.field textarea{resize:vertical;min-height:90px}.notice{background:#25213d;padding:12px 15px;border-radius:10px;margin:12px 0;color:#ddd3ff}.foot{text-align:center;color:var(--muted);font-size:12px;margin:28px 0}
 /* Hiệu ứng chỉ áp dụng cho phần tử thực sự có thể tương tác. */
 a[href],button,.switch .slider,.profile-menu summary{transition:transform .2s ease,box-shadow .2s ease,background-color .2s ease,border-color .2s ease,filter .2s ease}
 a[href]:hover,button:hover{transform:translateY(-2px);filter:brightness(1.12);box-shadow:0 8px 24px #9878ff35}
@@ -247,8 +264,9 @@ HOME = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport c
 SERVERS = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Máy chủ • Yami</title><style>""" + STYLE + """</style><main class=wrap><nav class=top><a class=brand href='/'>YAMI<span>.</span></a><div class=profile-area><details class=profile-menu><summary><img class=profile-avatar src='{{ avatar_url }}' alt='Avatar'><span class=profile-name>{{ user.username }}</span><span class=profile-caret>▾</span></summary><div class=profile-dropdown><a href='/servers'>▦ Máy chủ của tôi</a><a href='/switch-account'>⇄ Đổi tài khoản</a><a class=logout href='/logout'>↪ Đăng xuất</a></div></details></div></nav><section class=hero><div class=tag>YOUR SERVERS</div><h1>Chọn máy chủ</h1><p class=muted>Chỉ server bạn sở hữu hoặc có quyền Quản lý máy chủ mới được hiển thị.</p></section>{% if not servers %}<div class=panel>Không tìm thấy máy chủ phù hợp.</div>{% endif %}<div class=grid>{% for g in servers %}<a class='panel server-link' href='{{ url_for("dashboard",guild_id=g.id) }}'><div class=server><div class=avatar>{{ g.name[:1]|upper }}</div><div><strong>{{ g.name }}</strong><div class=muted>Thiết lập Yami →</div></div></div></a>{% endfor %}</div></main></html>"""
 
 DASHBOARD = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{{ guild.name }} • Yami</title><style>""" + STYLE + """
-.dashboard-shell{display:grid;grid-template-columns:248px minmax(0,1fr);gap:20px;align-items:start}
-.sidebar{position:sticky;top:18px;background:linear-gradient(160deg,#191c2e,#111422);border:1px solid var(--line);border-radius:18px;padding:15px;min-height:calc(100vh - 36px)}
+.dashboard-shell{display:block;min-height:100vh}
+.sidebar{position:fixed;z-index:30;left:18px;top:18px;bottom:18px;width:248px;overflow-y:auto;overscroll-behavior:contain;background:linear-gradient(160deg,#191c2e,#111422);border:1px solid var(--line);border-radius:18px;padding:15px;box-shadow:0 18px 45px #0003}
+.dash-main{margin-left:268px;min-width:0}
 .side-head{padding:8px 9px 16px;border-bottom:1px solid var(--line);margin-bottom:12px}.side-server{font-size:13px;color:var(--muted);overflow-wrap:anywhere;margin-top:5px}
 .side-label{font-size:10px;letter-spacing:1.7px;color:#858ba8;font-weight:800;padding:10px 10px 7px}.side-nav{display:grid;gap:5px}
 .side-nav a{display:flex;align-items:center;gap:11px;padding:11px 12px;border-radius:10px;color:#c7c9dc;font-size:13px;font-weight:650}
@@ -257,7 +275,7 @@ DASHBOARD = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewp
 .dash-content{background:linear-gradient(145deg,#191c2e,#121522);border:1px solid var(--line);border-radius:18px;padding:24px}.dash-title{margin:0 0 7px;font-size:25px}.dash-desc{color:var(--muted);font-size:13px;margin:0 0 22px}
 .dash-section{max-width:850px}.dash-section .feature{padding:17px 0}.dash-section .grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
 .empty-overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:20px}.overview-tile{display:block;background:#101322;border:1px solid var(--line);border-radius:13px;padding:16px}.overview-tile strong{display:block;margin:8px 0 5px}.overview-tile small{color:var(--muted)}
-@media(max-width:820px){.dashboard-shell{grid-template-columns:1fr}.sidebar{position:static;min-height:0;padding:10px}.side-head,.side-label{display:none}.side-nav{display:flex;overflow-x:auto;gap:6px;padding:2px}.side-nav a{white-space:nowrap;flex:0 0 auto}.side-nav a:hover{transform:translateY(-2px)}.dash-content{padding:18px}.dash-top{align-items:flex-start;flex-wrap:wrap}}
+@media(max-width:820px){.dashboard-shell{display:block}.sidebar{position:relative;left:auto;top:auto;bottom:auto;width:auto;max-height:none;overflow:visible;margin-bottom:16px;padding:10px}.dash-main{margin-left:0}.side-head,.side-label{display:none}.side-nav{display:flex;overflow-x:auto;gap:6px;padding:2px}.side-nav a{white-space:nowrap;flex:0 0 auto}.side-nav a:hover{transform:translateY(-2px)}.dash-content{padding:18px}.dash-top{align-items:flex-start;flex-wrap:wrap}}
 </style><main class=wrap><div class=dashboard-shell>
 <aside class=sidebar><div class=side-head><a class=brand href='/servers'>YAMI<span>.</span></a><div class=side-server>{{ guild.name }}</div></div><div class=side-label>QUẢN LÝ MÁY CHỦ</div><nav class=side-nav>{% for key,item in sections.items() %}<a href='{{ url_for("dashboard",guild_id=guild.id,section=key) }}' class='{% if section==key %}active{% endif %}'><span class=side-icon>{{ item[1] }}</span>{{ item[0] }}</a>{% endfor %}</nav></aside>
 <div class=dash-main><nav class=dash-top><a class=brand href='/servers'>YAMI<span>.</span></a><div class=profile-area><a href='/servers' class=muted>← Máy chủ</a><details class=profile-menu><summary><img class=profile-avatar src='{{ avatar_url }}' alt='Avatar'><span class=profile-name>{{ user.username }}</span><span class=profile-caret>▾</span></summary><div class=profile-dropdown><a href='/servers'>▦ Máy chủ của tôi</a><a href='/switch-account'>⇄ Đổi tài khoản</a><a class=logout href='/logout'>↪ Đăng xuất</a></div></details></div></nav>
@@ -267,7 +285,16 @@ DASHBOARD = """<!doctype html><html lang=vi><meta charset=utf-8><meta name=viewp
 {% if section in feature_groups %}<h2 style='margin-top:0'>Bật / tắt chức năng</h2>{% for key in feature_groups[section] %}{% set item=features.get(key) %}{% if item %}<div class=feature><div><strong>{{ item[0] }}</strong><p>{{ item[1] }}</p></div><label class=switch><input type=checkbox name='{{ key }}' {% if settings and settings[key] %}checked{% endif %}><span class=slider></span></label></div>{% endif %}{% endfor %}{% endif %}
 {% if section == "security" %}<h3>Kênh nhật ký và giới hạn bảo mật</h3><div class=grid><label class=field>Kênh nhật ký (ID)<input name=log_channel_id type=number min=1 value='{{ settings.log_channel_id if settings and settings.log_channel_id else "" }}'></label><label class=field>Số tin nhắn spam<input name=spam_limit type=number min=3 max=20 value='{{ settings.spam_limit if settings else 6 }}'></label><label class=field>Cửa sổ chống spam (giây)<input name=spam_window type=number min=2 max=30 value='{{ settings.spam_window if settings else 5 }}'></label><label class=field>Timeout spam (giây)<input name=spam_timeout type=number min=10 max=10080 value='{{ settings.spam_timeout if settings else 60 }}'></label><label class=field>Tỷ lệ chữ HOA (%)<input name=caps_percent type=number min=50 max=100 value='{{ settings.caps_percent if settings else 75 }}'></label></div>
 {% elif section == "community" %}<h3>Kênh chào mừng và role mặc định</h3><div class=grid><label class=field>Kênh chào mừng (ID)<input name=welcome_channel_id type=number min=1 value='{{ settings.welcome_channel_id if settings and settings.welcome_channel_id else "" }}'></label><label class=field>Role tự động (ID)<input name=auto_role_id type=number min=1 value='{{ settings.auto_role_id if settings and settings.auto_role_id else "" }}'></label></div>
-{% elif section == "engagement" %}<div class=notice>Ticket và Giveaway được bật/tắt riêng tại đây. Cấu hình role người thắng nằm trong mục Vai trò.</div>
+{% elif section == "engagement" %}<div class=notice>Giveaway được bật/tắt tại đây. Cấu hình role người thắng nằm trong mục Vai trò.</div>
+{% elif section == "ticket" %}<h3>Thiết lập kênh Ticket</h3><p class=muted>Nhập ID kênh / danh mục / role Discord. Bot cần quyền xem kênh, gửi tin nhắn và quản lý kênh.</p><div class=grid>
+<label class=field>Kênh nhận lệnh tạo ticket (ID)<input name=ticket_panel_channel_id type=number min=1 placeholder='Để trống: dùng lệnh ở mọi kênh' value='{{ settings.ticket_panel_channel_id if settings and settings.ticket_panel_channel_id else "" }}'></label>
+<label class=field>Danh mục chứa ticket (ID)<input name=ticket_category_id type=number min=1 value='{{ settings.ticket_category_id if settings and settings.ticket_category_id else "" }}'></label>
+<label class=field>Kênh lưu nhật ký ticket (ID)<input name=ticket_log_channel_id type=number min=1 value='{{ settings.ticket_log_channel_id if settings and settings.ticket_log_channel_id else "" }}'></label>
+<label class=field>Role hỗ trợ (ID)<input name=ticket_support_role_id type=number min=1 value='{{ settings.ticket_support_role_id if settings and settings.ticket_support_role_id else "" }}'></label>
+<label class=field>Số ticket mở tối đa / người<input name=ticket_max_open type=number min=1 max=10 value='{{ settings.ticket_max_open if settings else 1 }}'></label>
+<label class=field>Tên tiền tố kênh<input name=ticket_name_prefix maxlength=20 value='{{ settings.ticket_name_prefix if settings and settings.ticket_name_prefix else "ticket" }}'></label></div>
+<label class=field>Lời chào khi mở ticket<textarea name=ticket_greeting rows=4 maxlength=1500>{{ settings.ticket_greeting if settings and settings.ticket_greeting else "Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất." }}</textarea></label>
+<div class=notice>Thành viên tạo ticket bằng lệnh <b>.ticket</b> (hoặc prefix bot đang cấu hình). Mục kênh nhận lệnh dùng để giới hạn nơi được tạo ticket; hiện chưa phải bảng nút bấm tự đăng.</div>
 {% elif section == "events" %}<h3>Cấu hình Event</h3><div class=grid><label class=field>Role Event Winner (ID)<input name=event_winner_role_id type=number min=1 value='{{ settings.event_winner_role_id if settings and settings.event_winner_role_id else "" }}'></label><label class=field>Role Giveaway Winner (ID)<input name=giveaway_winner_role_id type=number min=1 value='{{ settings.giveaway_winner_role_id if settings and settings.giveaway_winner_role_id else "" }}'></label></div><p class=muted>Event không giới hạn người tham gia. Role Event Winner mặc định 7 ngày; Giveaway Winner 3 ngày.</p>
 {% elif section == "roles" %}<h3>Role tự động</h3><div class=grid><label class=field>Role tự động cho thành viên mới (ID)<input name=auto_role_id type=number min=1 value='{{ settings.auto_role_id if settings and settings.auto_role_id else "" }}'></label><label class=field>Role Event Winner (ID)<input name=event_winner_role_id type=number min=1 value='{{ settings.event_winner_role_id if settings and settings.event_winner_role_id else "" }}'></label><label class=field>Role Giveaway Winner (ID)<input name=giveaway_winner_role_id type=number min=1 value='{{ settings.giveaway_winner_role_id if settings and settings.giveaway_winner_role_id else "" }}'></label></div><p class=muted>Mỗi role có bộ đếm độc lập, không ảnh hưởng role khác.</p>
 {% elif section == "settings" %}<h3>Cấu hình kênh</h3><div class=grid><label class=field>Kênh chào mừng (ID)<input name=welcome_channel_id type=number min=1 value='{{ settings.welcome_channel_id if settings and settings.welcome_channel_id else "" }}'></label><label class=field>Kênh nhật ký (ID)<input name=log_channel_id type=number min=1 value='{{ settings.log_channel_id if settings and settings.log_channel_id else "" }}'></label><label class=field>Role tự động (ID)<input name=auto_role_id type=number min=1 value='{{ settings.auto_role_id if settings and settings.auto_role_id else "" }}'></label></div>{% endif %}

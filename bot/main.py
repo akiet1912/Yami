@@ -43,6 +43,13 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     auto_role_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     leveling_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     ticket_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    ticket_panel_channel_id BIGINT,
+    ticket_category_id BIGINT,
+    ticket_log_channel_id BIGINT,
+    ticket_support_role_id BIGINT,
+    ticket_max_open INTEGER NOT NULL DEFAULT 1,
+    ticket_name_prefix TEXT NOT NULL DEFAULT 'ticket',
+    ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.',
     giveaway_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     events_enabled BOOLEAN NOT NULL DEFAULT TRUE,
     event_winner_role_id BIGINT,
@@ -132,6 +139,13 @@ async def ensure_schema():
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS events_enabled BOOLEAN NOT NULL DEFAULT TRUE",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS event_winner_role_id BIGINT",
             "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS giveaway_winner_role_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_panel_channel_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_category_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_log_channel_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_support_role_id BIGINT",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_max_open INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_name_prefix TEXT NOT NULL DEFAULT 'ticket'",
+            "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS ticket_greeting TEXT NOT NULL DEFAULT 'Xin chào! Hãy mô tả vấn đề của bạn, đội ngũ hỗ trợ sẽ phản hồi sớm nhất.'",
         ]
         for statement in migrations:
             await conn.execute(statement)
@@ -864,26 +878,54 @@ async def ticket(ctx):
     settings = await settings_for(ctx.guild.id)
     if not settings or not settings["ticket_enabled"]:
         return await ctx.reply("Hệ thống ticket hiện đang tắt.")
-    existing = discord.utils.get(ctx.guild.text_channels, name=f"ticket-{ctx.author.id}")
-    if existing:
-        return await ctx.reply(f"Bạn đã có ticket: {existing.mention}")
+    panel_channel_id = settings.get("ticket_panel_channel_id")
+    if panel_channel_id and ctx.channel.id != panel_channel_id:
+        return await ctx.reply(f"Vui lòng tạo ticket tại <#{panel_channel_id}>.")
+    prefix = (settings.get("ticket_name_prefix") or "ticket").strip().lower()
+    prefix = re.sub(r"[^a-z0-9-]", "-", prefix)[:20] or "ticket"
+    existing = [channel for channel in ctx.guild.text_channels
+                if channel.topic and f"yami-ticket-owner:{ctx.author.id}" in channel.topic]
+    max_open = max(1, min(10, int(settings.get("ticket_max_open") or 1)))
+    if len(existing) >= max_open:
+        return await ctx.reply(f"Bạn đã đạt giới hạn {max_open} ticket đang mở: " + ", ".join(ch.mention for ch in existing))
+    category = ctx.guild.get_channel(settings.get("ticket_category_id")) if settings.get("ticket_category_id") else None
+    if category and not isinstance(category, discord.CategoryChannel): category = None
     overwrites = {
         ctx.guild.default_role: discord.PermissionOverwrite(view_channel=False),
         ctx.author: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
-        ctx.guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True)
+        ctx.guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True, read_message_history=True)
     }
+    support_role_id = settings.get("ticket_support_role_id")
+    support_role = ctx.guild.get_role(support_role_id) if support_role_id else None
+    if support_role:
+        overwrites[support_role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, manage_messages=True)
     channel = await ctx.guild.create_text_channel(
-        name=f"ticket-{ctx.author.id}", overwrites=overwrites,
+        name=f"{prefix}-{ctx.author.name.lower().replace(' ', '-')[:35]}", category=category,
+        overwrites=overwrites, topic=f"yami-ticket-owner:{ctx.author.id}",
         reason=f"Ticket được tạo bởi {ctx.author}"
     )
-    await channel.send(f"{ctx.author.mention} hãy mô tả vấn đề của bạn. Nhân viên hỗ trợ có thể dùng `.close` để đóng ticket.")
+    greeting = settings.get("ticket_greeting") or "Xin chào! Hãy mô tả vấn đề của bạn."
+    mentions = ctx.author.mention + (f" {support_role.mention}" if support_role else "")
+    await channel.send(f"{mentions}\n{greeting}\nDùng `.close` để đóng ticket.")
+    log_channel_id = settings.get("ticket_log_channel_id")
+    log_channel = ctx.guild.get_channel(log_channel_id) if log_channel_id else None
+    if log_channel: await log_channel.send(f"🎫 Ticket mới: {channel.mention} • Người tạo: {ctx.author.mention}")
     await ctx.reply(f"Đã tạo ticket: {channel.mention}")
 
 @bot.command()
-@commands.has_permissions(manage_channels=True)
 async def close(ctx):
-    if not ctx.channel.name.startswith("ticket-"):
-        return await ctx.reply("Lệnh này chỉ dùng trong kênh ticket.")
+    if not ctx.channel.topic or "yami-ticket-owner:" not in ctx.channel.topic:
+        return await ctx.reply("Lệnh này chỉ dùng trong kênh ticket Yami.")
+    settings = await settings_for(ctx.guild.id)
+    owner_id = int(ctx.channel.topic.split("yami-ticket-owner:", 1)[1].split()[0])
+    support_role_id = settings.get("ticket_support_role_id") if settings else None
+    support_role = ctx.guild.get_role(support_role_id) if support_role_id else None
+    is_support = bool(support_role and support_role in ctx.author.roles)
+    if ctx.author.id != owner_id and not (ctx.author.guild_permissions.manage_channels or is_support):
+        return await ctx.reply("Chỉ người tạo ticket hoặc đội ngũ hỗ trợ mới có thể đóng ticket.")
+    log_channel_id = settings.get("ticket_log_channel_id") if settings else None
+    log_channel = ctx.guild.get_channel(log_channel_id) if log_channel_id else None
+    if log_channel: await log_channel.send(f"🔒 Ticket `{ctx.channel.name}` đã đóng bởi {ctx.author.mention}.")
     await ctx.reply("Ticket sẽ được đóng sau 3 giây.")
     await asyncio.sleep(3)
     await ctx.channel.delete(reason=f"Ticket đóng bởi {ctx.author}")

@@ -4,10 +4,8 @@ Bản mở rộng dựa trên ZIP bạn gửi. Giữ kiến trúc bot Discord + 
 
 ## Tính năng đã triển khai
 - OAuth2 Discord, chọn server mà tài khoản có quyền Manage Server.
-- Dashboard có thanh bên trái, mỗi nhóm chức năng mở thành trang riêng: Tổng quan, Bảo mật, Cộng đồng, Tương tác, Sự kiện, Vai trò và Cài đặt.
 - Dashboard bật/tắt: Welcome, Logging, Anti-Spam, Anti-Link, Anti-Caps, Auto Role, Leveling, Ticket.
-- Mỗi trang chỉ hiển thị thiết lập liên quan; lưu từng trang không ghi đè cấu hình ở trang khác.
-- Dashboard cấu hình ID kênh chào mừng, kênh log, role tự động, role Event/Giveaway Winner, ngưỡng spam, thời gian timeout và tỷ lệ chữ hoa.
+- Dashboard cấu hình ID kênh chào mừng, kênh log, role tự động, ngưỡng spam, thời gian timeout và tỷ lệ chữ hoa.
 - Bot: `.help`, `.ping`, `.clear`, `.kick`, `.ban`, `.timeout`, `.warn`, `.warnings`, `.rank`, `.ticket`, `.close`.
 - Logging: thành viên vào/rời, tin nhắn sửa/xóa và hành động kiểm duyệt.
 - PostgreSQL schema tự tạo và có migration `ADD COLUMN IF NOT EXISTS` cho database starter cũ.

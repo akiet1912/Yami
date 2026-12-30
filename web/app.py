@@ -433,7 +433,13 @@ def dashboard(guild_id):
         for name in SECTION_FIELDS.get(section, []):
             if name in request.form:
                 raw = request.form.get(name, "").strip()
-                updates[name] = int(raw) if raw else None
+                # Các trường ID và giới hạn là số; tên tiền tố và lời chào là văn bản.
+                if name in {"ticket_name_prefix", "ticket_greeting"}:
+                    updates[name] = raw
+                elif name == "ticket_max_open":
+                    updates[name] = max(1, min(10, int(raw or "1")))
+                else:
+                    updates[name] = int(raw) if raw else None
         if section == "security":
             updates.update({
                 "spam_limit": max(3, min(20, int(request.form.get("spam_limit", 6)))),
